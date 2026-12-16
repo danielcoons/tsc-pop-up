@@ -1,29 +1,34 @@
-
 name: VIP Build CI
 
 on:
   push:
-    branches: [main]
+    branches:
+      - main
   workflow_dispatch:
 
 jobs:
-  build:
+  vipm-setup:
+    name: Install and Verify VIPM
     runs-on: windows-2022
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install VIPM Community
+      - name: Download and Install VIPM
         shell: pwsh
         run: |
           $ProgressPreference = 'SilentlyContinue'
 
           $installer = "$env:TEMP\vipm-setup.exe"
 
+          Write-Host "Downloading VIPM installer..."
+
           Invoke-WebRequest `
             -Uri "https://traffic.libsyn.com/secure/jkinc/vipm-26.3.4056-windows-setup.exe" `
             -OutFile $installer
+
+          Write-Host "Installing VIPM..."
 
           $process = Start-Process `
             -Wait `
@@ -32,33 +37,39 @@ jobs:
             -ArgumentList "/exenoui /qn"
 
           if ($process.ExitCode -ne 0) {
-            throw "VIPM installation failed"
+            throw "VIPM installation failed with exit code $($process.ExitCode)"
           }
 
           Remove-Item $installer -Force
 
-- name: Verify VIPM
-  shell: pwsh
-  run: |
-    $vipmExe = "$env:ProgramFiles\JKI\VI Package Manager\support\vipm.exe"
+          Write-Host "VIPM installation completed."
 
-    if (!(Test-Path $vipmExe)) {
-      throw "VIPM CLI executable not found: $vipmExe"
-    }
+      - name: Verify VIPM
+        shell: pwsh
+        run: |
+          $vipmExe = "$env:ProgramFiles\JKI\VI Package Manager\support\vipm.exe"
 
-    Write-Host "VIPM found at: $vipmExe"
+          if (!(Test-Path $vipmExe)) {
+            throw "VIPM CLI executable not found: $vipmExe"
+          }
 
-    $vipmDirectory = Split-Path $vipmExe
-    Add-Content $env:GITHUB_PATH $vipmDirectory
+          Write-Host "VIPM found at: $vipmExe"
 
-    & $vipmExe --version
+          $vipmDirectory = Split-Path $vipmExe
+          Add-Content $env:GITHUB_PATH $vipmDirectory
 
-    if ($LASTEXITCODE -ne 0) {
-      throw "VIPM CLI version check failed"
-    }
+          Write-Host "Checking VIPM version..."
+          & $vipmExe --version
 
-    & $vipmExe --help
+          if ($LASTEXITCODE -ne 0) {
+            throw "VIPM CLI version check failed"
+          }
 
-    if ($LASTEXITCODE -ne 0) {
-      throw "VIPM CLI help command failed"
-    }
+          Write-Host "Checking VIPM CLI help..."
+          & $vipmExe --help
+
+          if ($LASTEXITCODE -ne 0) {
+            throw "VIPM CLI help command failed"
+          }
+
+          Write-Host "VIPM CLI verification successful."
