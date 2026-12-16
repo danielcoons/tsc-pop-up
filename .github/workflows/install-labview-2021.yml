@@ -1,5 +1,5 @@
 
-name: Install LabVIEW 2021
+name: Install LabVIEW 2021 64-bit
 
 on:
   workflow_dispatch:
@@ -11,18 +11,19 @@ jobs:
   install-labview:
     name: Install LabVIEW 2021 64-bit
     runs-on: windows-2022
-    timeout-minutes: 60
+    timeout-minutes: 180
 
     steps:
       - name: Install rclone
         shell: pwsh
         run: |
           choco install rclone -y --no-progress
+
           if ($LASTEXITCODE -ne 0) {
             throw "rclone installation failed."
           }
 
-      - name: Download LabVIEW ISO from R2
+      - name: Download LabVIEW ISO from Cloudflare R2
         shell: pwsh
         env:
           R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
@@ -43,6 +44,8 @@ jobs:
           $isoName = "ni-labview-2021_21.1.6_offline.iso"
           $isoPath = Join-Path $env:RUNNER_TEMP $isoName
 
+          Write-Host "Downloading LabVIEW ISO from R2..."
+
           rclone copyto "r2:$($env:R2_BUCKET_NAME)/$isoName" $isoPath --progress
 
           if ($LASTEXITCODE -ne 0) {
@@ -53,10 +56,17 @@ jobs:
             throw "ISO download was not found."
           }
 
+          $iso = Get-Item $isoPath
+
+          Write-Host "ISO downloaded successfully."
+          Write-Host "Path: $($iso.FullName)"
+          Write-Host "Size: $([math]::Round($iso.Length / 1GB, 3)) GB"
+
           "LABVIEW_ISO_PATH=$isoPath" | Out-File $env:GITHUB_ENV -Append
 
-      - name: Install LabVIEW from ISO
+      - name: Install LabVIEW 2021
         shell: pwsh
+        timeout-minutes: 165
         run: |
           $ErrorActionPreference = "Stop"
 
@@ -65,6 +75,7 @@ jobs:
 
           try {
             Write-Host "Mounting LabVIEW ISO..."
+
             $mount = Mount-DiskImage -ImagePath $isoPath -PassThru
             $mounted = $true
 
@@ -82,37 +93,95 @@ jobs:
             }
 
             Write-Host "Installer: $installer"
-            Write-Host "Starting silent LabVIEW installation..."
+            Write-Host "Starting silent LabVIEW installation in passive mode..."
 
             $arguments = @(
-              "--quiet",
+              "--passive",
               "--accept-eulas",
               "--prevent-reboot",
-              "--prevent-activation",
-              "--hide-completion"
+              "--prevent-activation"
             )
 
             $process = Start-Process `
               -FilePath $installer `
               -ArgumentList $arguments `
-              -Wait `
               -PassThru `
               -NoNewWindow
 
+            $logPath = Join-Path $env:LOCALAPPDATA `
+              "National Instruments\NI Package Manager\Logs"
+
+            Write-Host "Installer process ID: $($process.Id)"
+            Write-Host "NI log directory: $logPath"
+
+            while ($true) {
+              $process.Refresh()
+
+              if ($process.HasExited) {
+                break
+              }
+
+              Write-Host ""
+              Write-Host "=========================================="
+              Write-Host "Installation status: $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')"
+              Write-Host "=========================================="
+
+              Get-Process |
+                Where-Object {
+                  $_.ProcessName -match "ni|install|msiexec"
+                } |
+                Select-Object ProcessName, Id, CPU,
+                  @{
+                    Name = "MemoryMB"
+                    Expression = {
+                      [math]::Round($_.WorkingSet64 / 1MB)
+                    }
+                  } |
+                Format-Table -AutoSize
+
+              if (Test-Path $logPath) {
+                $recentLogs = Get-ChildItem $logPath -File -Recurse -ErrorAction SilentlyContinue |
+                  Sort-Object LastWriteTime -Descending |
+                  Select-Object -First 3
+
+                foreach ($log in $recentLogs) {
+                  Write-Host ""
+                  Write-Host "Recent log: $($log.FullName)"
+                  Write-Host "Modified: $($log.LastWriteTime)"
+
+                  try {
+                    Get-Content $log.FullName -Tail 15 -ErrorAction Stop
+                  }
+                  catch {
+                    Write-Warning "Could not read log file: $($_.Exception.Message)"
+                  }
+                }
+              }
+              else {
+                Write-Host "NI Package Manager log directory not created yet."
+              }
+
+              Start-Sleep -Seconds 60
+            }
+
             $exitCode = $process.ExitCode
 
+            Write-Host ""
             Write-Host "NI installer exit code: $exitCode"
 
             switch ($exitCode) {
               0 {
                 Write-Host "NI installer reported success."
               }
+
               -125071 {
                 Write-Warning "Installation succeeded, but a reboot is required."
               }
+
               -126300 {
                 throw "Only NI Package Manager was installed. A reboot and second installation pass are required."
               }
+
               default {
                 throw "NI installer failed with exit code $exitCode."
               }
@@ -125,31 +194,40 @@ jobs:
             }
           }
 
-      - name: Verify LabVIEW 2021 installation
+      - name: Verify LabVIEW installation
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
 
-          $labviewExe = "C:\Program Files\National Instruments\LabVIEW 2021\LabVIEW.exe"
+          $labviewPath = "C:\Program Files\National Instruments\LabVIEW 2021\LabVIEW.exe"
 
-          if (-not (Test-Path $labviewExe)) {
-            Write-Host "LabVIEW executable not found at expected 64-bit location."
+          Write-Host "Checking for LabVIEW executable..."
 
-            Write-Host "`nSearching for LabVIEW 2021 executables..."
-            Get-ChildItem `
-              "C:\Program Files\National Instruments" `
-              -Filter LabVIEW.exe `
-              -Recurse `
-              -ErrorAction SilentlyContinue |
-              Select-Object -ExpandProperty FullName
+          if (-not (Test-Path $labviewPath)) {
+            Write-Host "LabVIEW executable not found at expected location."
 
-            throw "LabVIEW 2021 64-bit was not found."
+            $possiblePaths = @(
+              "C:\Program Files\National Instruments\LabVIEW 2021",
+              "C:\Program Files (x86)\National Instruments\LabVIEW 2021"
+            )
+
+            foreach ($path in $possiblePaths) {
+              if (Test-Path $path) {
+                Write-Host "Found LabVIEW directory: $path"
+                Get-ChildItem $path -Filter "LabVIEW.exe" -Recurse |
+                  Select-Object FullName
+              }
+            }
+
+            throw "LabVIEW 2021 executable was not found."
           }
 
-          $version = (Get-Item $labviewExe).VersionInfo
+          $file = Get-Item $labviewPath
 
-          Write-Host "LabVIEW executable: $labviewExe"
-          Write-Host "File version: $($version.FileVersion)"
-          Write-Host "Product version: $($version.ProductVersion)"
-
-          Write-Host "`nLabVIEW 2021 installation verified."
+          Write-Host ""
+          Write-Host "LabVIEW installation verified."
+          Write-Host "Executable: $($file.FullName)"
+          Write-Host "File version: $($file.VersionInfo.FileVersion)"
+          Write-Host "Product version: $($file.VersionInfo.ProductVersion)"
+          Write-Host ""
+          Write-Host "LabVIEW 2021 installation completed successfully."
