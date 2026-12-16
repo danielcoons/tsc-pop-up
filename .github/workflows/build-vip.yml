@@ -7,8 +7,8 @@ on:
   workflow_dispatch:
 
 jobs:
-  vipm-setup:
-    name: Install and Verify VIPM
+  vipm-build:
+    name: Build VI Package
     runs-on: windows-2022
 
     steps:
@@ -58,14 +58,12 @@ jobs:
           $vipmDirectory = Split-Path $vipmExe
           Add-Content $env:GITHUB_PATH $vipmDirectory
 
-          Write-Host "Checking VIPM version..."
           & $vipmExe --version
 
           if ($LASTEXITCODE -ne 0) {
             throw "VIPM CLI version check failed"
           }
 
-          Write-Host "Checking VIPM CLI help..."
           & $vipmExe --help
 
           if ($LASTEXITCODE -ne 0) {
@@ -73,3 +71,101 @@ jobs:
           }
 
           Write-Host "VIPM CLI verification successful."
+
+      - name: Locate VIPB Build Specification
+        id: locate-vipb
+        shell: pwsh
+        run: |
+          $vipbFiles = @(
+            Get-ChildItem `
+              -Path $env:GITHUB_WORKSPACE `
+              -Filter "*.vipb" `
+              -Recurse `
+              -File |
+            Where-Object {
+              $_.FullName -notmatch '\\.git\\'
+            }
+          )
+
+          if ($vipbFiles.Count -eq 0) {
+            throw "No .vipb build specification found."
+          }
+
+          if ($vipbFiles.Count -gt 1) {
+            Write-Host "Multiple .vipb files found:"
+            $vipbFiles | ForEach-Object {
+              Write-Host $_.FullName
+            }
+            throw "Expected exactly one .vipb file."
+          }
+
+          $vipbPath = $vipbFiles[0].FullName
+
+          Write-Host "Found VIPB:"
+          Write-Host $vipbPath
+
+          "VIPB_PATH=$vipbPath" |
+            Out-File -FilePath $env:GITHUB_ENV -Append
+
+      - name: Build VI Package
+        shell: pwsh
+        run: |
+          $vipmExe = "$env:ProgramFiles\JKI\VI Package Manager\support\vipm.exe"
+
+          if (!(Test-Path $vipmExe)) {
+            throw "VIPM CLI executable not found."
+          }
+
+          $vipbPath = $env:VIPB_PATH
+
+          if (!(Test-Path $vipbPath)) {
+            throw "VIPB file not found: $vipbPath"
+          }
+
+          Write-Host "Building VI Package..."
+          Write-Host "Build specification: $vipbPath"
+
+          $buildStarted = [DateTime]::UtcNow
+
+          & $vipmExe build $vipbPath
+
+          if ($LASTEXITCODE -ne 0) {
+            throw "VIPM build failed with exit code $LASTEXITCODE"
+          }
+
+          Write-Host "VIPM build command completed successfully."
+
+          $vipFiles = @(
+            Get-ChildItem `
+              -Path $env:GITHUB_WORKSPACE `
+              -Filter "*.vip" `
+              -Recurse `
+              -File |
+            Where-Object {
+              $_.LastWriteTimeUtc -ge $buildStarted.AddSeconds(-5) -and
+              $_.FullName -notmatch '\\.git\\'
+            }
+          )
+
+          if ($vipFiles.Count -eq 0) {
+            Write-Host "No newly generated .vip file was found."
+            Write-Host "Searching repository for all .vip files..."
+
+            Get-ChildItem `
+              -Path $env:GITHUB_WORKSPACE `
+              -Filter "*.vip" `
+              -Recurse `
+              -File |
+              ForEach-Object {
+                Write-Host $_.FullName
+              }
+
+            throw "VIPM reported success, but no newly generated .vip file was found."
+          }
+
+          Write-Host "Successfully generated package(s):"
+
+          $vipFiles | ForEach-Object {
+            Write-Host "VIP: $($_.FullName)"
+            Write-Host "Size: $([math]::Round($_.Length / 1KB, 2)) KB"
+          }
