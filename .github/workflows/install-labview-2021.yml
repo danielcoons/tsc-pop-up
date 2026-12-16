@@ -142,6 +142,54 @@ jobs:
           Write-Host "`n=== LabVIEW registry ==="
           reg.exe query "HKLM\SOFTWARE\National Instruments\LabVIEW\21.0"
 
+      - name: Enable LabVIEW VI Server
+        shell: pwsh
+        run: |
+          $ini = "C:\Program Files\National Instruments\LabVIEW 2021\LabVIEW.ini"
+
+          if (-not (Test-Path $ini)) {
+            throw "LabVIEW.ini not found: $ini"
+          }
+
+          Write-Host "Enabling LabVIEW VI Server..."
+
+          $settings = [ordered]@{
+            "server.tcp.enabled" = "TRUE"
+            "server.tcp.port" = "3363"
+            "server.tcp.access" = '"localhost","127.0.0.1"'
+            "server.vi.callsEnabled" = "TRUE"
+            "server.vi.propertiesEnabled" = "TRUE"
+            "server.app.propertiesEnabled" = "TRUE"
+          }
+
+          $content = Get-Content $ini -Raw
+
+          foreach ($key in $settings.Keys) {
+            $value = $settings[$key]
+            $pattern = "(?m)^" + [regex]::Escape($key) + "=.*$"
+
+            if ($content -match $pattern) {
+              $content = [regex]::Replace(
+                $content,
+                $pattern,
+                [System.Text.RegularExpressions.MatchEvaluator]{
+                  param($match)
+                  "$key=$value"
+                }
+              )
+            } else {
+              $content += "`r`n$key=$value"
+            }
+          }
+
+          Set-Content -Path $ini -Value $content -Encoding ASCII
+
+          Write-Host "`n=== Configured VI Server settings ==="
+          Select-String -Path $ini -Pattern "^server\."
+
+          Write-Host "`nVI Server configuration complete."
+
+
       - name: Install VIPM Community Edition
         shell: pwsh
         run: |
