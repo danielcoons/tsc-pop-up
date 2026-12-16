@@ -1,5 +1,5 @@
 
-name: Install LabVIEW 2021 64-bit
+name: LabVIEW 2021 - VIPM Build
 
 on:
   workflow_dispatch:
@@ -8,260 +8,313 @@ permissions:
   contents: read
 
 jobs:
-  install-labview:
-    name: Install LabVIEW 2021 64-bit
+  build:
+    name: Install LabVIEW and Build VIP
     runs-on: windows-2022
-    timeout-minutes: 180
+    timeout-minutes: 90
+
+    env:
+      R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+      R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+      R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+      R2_BUCKET_NAME: ${{ secrets.R2_BUCKET_NAME }}
 
     steps:
+      # --------------------------------------------------
+      # 1. Checkout repository
+      # --------------------------------------------------
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      # --------------------------------------------------
+      # 2. Install rclone
+      # --------------------------------------------------
       - name: Install rclone
         shell: pwsh
         run: |
-          choco install rclone -y --no-progress
+          choco install rclone --yes --no-progress
 
           if ($LASTEXITCODE -ne 0) {
-            throw "rclone installation failed."
+              throw "rclone installation failed."
           }
 
-      - name: Download LabVIEW ISO from Cloudflare R2
+          rclone version
+
+      # --------------------------------------------------
+      # 3. Download LabVIEW ISO from Cloudflare R2
+      # --------------------------------------------------
+      - name: Download LabVIEW 2021 ISO
         shell: pwsh
         env:
-          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
-          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
-          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
-          R2_BUCKET_NAME: ${{ secrets.R2_BUCKET_NAME }}
+          RCLONE_CONFIG_R2_TYPE: s3
+          RCLONE_CONFIG_R2_PROVIDER: Cloudflare
+          RCLONE_CONFIG_R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          RCLONE_CONFIG_R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          RCLONE_CONFIG_R2_ENDPOINT: https://${{ secrets.R2_ACCOUNT_ID }}.r2.cloudflarestorage.com
+          RCLONE_CONFIG_R2_REGION: auto
+          RCLONE_CONFIG_R2_NO_CHECK_BUCKET: "true"
         run: |
-          $ErrorActionPreference = "Stop"
-
-          $env:RCLONE_CONFIG_R2_TYPE = "s3"
-          $env:RCLONE_CONFIG_R2_PROVIDER = "Cloudflare"
-          $env:RCLONE_CONFIG_R2_ACCESS_KEY_ID = $env:R2_ACCESS_KEY_ID
-          $env:RCLONE_CONFIG_R2_SECRET_ACCESS_KEY = $env:R2_SECRET_ACCESS_KEY
-          $env:RCLONE_CONFIG_R2_ENDPOINT = "https://$($env:R2_ACCOUNT_ID).r2.cloudflarestorage.com"
-          $env:RCLONE_CONFIG_R2_REGION = "auto"
-          $env:RCLONE_CONFIG_R2_NO_CHECK_BUCKET = "true"
-
           $isoName = "ni-labview-2021_21.1.6_offline.iso"
           $isoPath = Join-Path $env:RUNNER_TEMP $isoName
 
-          Write-Host "Downloading LabVIEW ISO from R2..."
+          Write-Host "Checking available disk space..."
+          Get-PSDrive -Name D | Format-List
 
-          rclone copyto "r2:$($env:R2_BUCKET_NAME)/$isoName" $isoPath --progress
+          Write-Host "Downloading LabVIEW ISO from Cloudflare R2..."
+
+          rclone copyto `
+            "r2:$env:R2_BUCKET_NAME/$isoName" `
+            $isoPath `
+            --progress `
+            --transfers 4 `
+            --checkers 8
 
           if ($LASTEXITCODE -ne 0) {
-            throw "R2 download failed."
+              throw "LabVIEW ISO download failed."
           }
 
-          if (-not (Test-Path $isoPath)) {
-            throw "ISO download was not found."
+          if (!(Test-Path $isoPath)) {
+              throw "Downloaded ISO was not found."
           }
 
-          $iso = Get-Item $isoPath
+          $file = Get-Item $isoPath
+          Write-Host "Downloaded size: $([math]::Round($file.Length / 1GB, 3)) GB"
 
-          Write-Host "ISO downloaded successfully."
-          Write-Host "Path: $($iso.FullName)"
-          Write-Host "Size: $([math]::Round($iso.Length / 1GB, 3)) GB"
+          Write-Host "Verifying SHA256..."
 
-          "LABVIEW_ISO_PATH=$isoPath" | Out-File $env:GITHUB_ENV -Append
+          $expectedHash = "B49C9C2B162F5C760256044017FD84DF94E40A63516A4DFEE5F50388D476BC75"
 
+          $actualHash = (Get-FileHash $isoPath -Algorithm SHA256).Hash
+
+          Write-Host "Expected: $expectedHash"
+          Write-Host "Actual:   $actualHash"
+
+          if ($actualHash -ne $expectedHash) {
+              throw "ISO SHA256 verification failed."
+          }
+
+          Write-Host "ISO download and verification successful."
+
+      # --------------------------------------------------
+      # 4. Install LabVIEW 2021
+      # --------------------------------------------------
       - name: Install LabVIEW 2021
         shell: pwsh
-        timeout-minutes: 165
+        env:
+          LABVIEW_ISO_PATH: D:\a\_temp\ni-labview-2021_21.1.6_offline.iso
         run: |
-          $ErrorActionPreference = "Stop"
-
           $isoPath = $env:LABVIEW_ISO_PATH
+
+          if (!(Test-Path $isoPath)) {
+              throw "LabVIEW ISO not found: $isoPath"
+          }
+
           $mounted = $false
 
           try {
-            Write-Host "Mounting LabVIEW ISO..."
+              Write-Host "Mounting LabVIEW ISO..."
 
-            $mount = Mount-DiskImage -ImagePath $isoPath -PassThru
-            $mounted = $true
+              $image = Mount-DiskImage -ImagePath $isoPath -PassThru
+              $mounted = $true
 
-            $volume = $mount | Get-Volume
-            $driveLetter = $volume.DriveLetter
+              $volume = $image | Get-Volume
+              $driveLetter = $volume.DriveLetter
 
-            if (-not $driveLetter) {
-              throw "Could not determine ISO drive letter."
-            }
-
-            $installer = "${driveLetter}:\Install.exe"
-
-            if (-not (Test-Path $installer)) {
-              throw "NI installer not found: $installer"
-            }
-
-            Write-Host "Installer: $installer"
-            Write-Host "Starting silent LabVIEW installation in passive mode..."
-
-            $arguments = @(
-              "--passive",
-              "--accept-eulas",
-              "--prevent-reboot",
-              "--prevent-activation"
-            )
-
-            $process = Start-Process `
-              -FilePath $installer `
-              -ArgumentList $arguments `
-              -PassThru `
-              -NoNewWindow
-
-            $logPath = Join-Path $env:LOCALAPPDATA `
-              "National Instruments\NI Package Manager\Logs"
-
-            Write-Host "Installer process ID: $($process.Id)"
-            Write-Host "NI log directory: $logPath"
-
-            while ($true) {
-              $process.Refresh()
-
-              if ($process.HasExited) {
-                break
+              if (!$driveLetter) {
+                  throw "Could not determine mounted ISO drive letter."
               }
 
-              Write-Host ""
-              Write-Host "=========================================="
-              Write-Host "Installation status: $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')"
-              Write-Host "=========================================="
+              $installer = "${driveLetter}:\Install.exe"
 
-              Get-Process |
-                Where-Object {
-                  $_.ProcessName -match "ni|install|msiexec"
-                } |
-                Select-Object ProcessName, Id, CPU,
-                  @{
-                    Name = "MemoryMB"
-                    Expression = {
-                      [math]::Round($_.WorkingSet64 / 1MB)
-                    }
-                  } |
-                Format-Table -AutoSize
+              if (!(Test-Path $installer)) {
+                  throw "NI Install.exe not found: $installer"
+              }
 
-              if (Test-Path $logPath) {
-                $recentLogs = Get-ChildItem $logPath -File -Recurse -ErrorAction SilentlyContinue |
-                  Sort-Object LastWriteTime -Descending |
-                  Select-Object -First 3
+              Write-Host "Installer: $installer"
+              Write-Host "Starting silent LabVIEW installation..."
 
-                foreach ($log in $recentLogs) {
-                  Write-Host ""
-                  Write-Host "Recent log: $($log.FullName)"
-                  Write-Host "Modified: $($log.LastWriteTime)"
+              $arguments = @(
+                  "--quiet"
+                  "--accept-eulas"
+                  "--prevent-reboot"
+                  "--prevent-activation"
+                  "--hide-completion"
+              )
 
-                  try {
-                    Get-Content $log.FullName -Tail 15 -ErrorAction Stop
+              $process = Start-Process `
+                  -FilePath $installer `
+                  -ArgumentList $arguments `
+                  -Wait `
+                  -PassThru
+
+              $exitCode = $process.ExitCode
+
+              Write-Host "NI installer exit code: $exitCode"
+
+              switch ($exitCode) {
+                  0 {
+                      Write-Host "Installation completed successfully."
                   }
-                  catch {
-                    Write-Warning "Could not read log file: $($_.Exception.Message)"
+
+                  -125071 {
+                      Write-Warning "Installation succeeded, but a reboot is required."
                   }
-                }
+
+                  -126300 {
+                      throw "Only NI Package Manager was installed. A reboot and second installation pass are required."
+                  }
+
+                  default {
+                      throw "NI installation failed with exit code $exitCode."
+                  }
               }
-              else {
-                Write-Host "NI Package Manager log directory not created yet."
-              }
-
-              Start-Sleep -Seconds 60
-            }
-
-            $exitCode = $process.ExitCode
-
-            Write-Host ""
-            Write-Host "NI installer exit code: $exitCode"
-
-            switch ($exitCode) {
-              0 {
-                Write-Host "NI installer reported success."
-              }
-
-              -125071 {
-                Write-Warning "Installation succeeded, but a reboot is required."
-              }
-
-              -126300 {
-                throw "Only NI Package Manager was installed. A reboot and second installation pass are required."
-              }
-
-              default {
-                throw "NI installer failed with exit code $exitCode."
-              }
-            }
           }
           finally {
-            if ($mounted) {
-              Dismount-DiskImage -ImagePath $isoPath
-              Write-Host "ISO dismounted."
-            }
+              if ($mounted) {
+                  Write-Host "Dismounting LabVIEW ISO..."
+
+                  Dismount-DiskImage -ImagePath $isoPath -ErrorAction Continue
+              }
           }
 
-      - name: Verify LabVIEW installation
+      # --------------------------------------------------
+      # 5. Verify LabVIEW installation
+      # --------------------------------------------------
+      - name: Verify LabVIEW 2021
         shell: pwsh
         run: |
-          $ErrorActionPreference = "Stop"
-
-          $labviewPath = "C:\Program Files\National Instruments\LabVIEW 2021\LabVIEW.exe"
+          $labview = "C:\Program Files\National Instruments\LabVIEW 2021\LabVIEW.exe"
 
           Write-Host "Checking for LabVIEW executable..."
 
-          if (-not (Test-Path $labviewPath)) {
-            Write-Host "LabVIEW executable not found at expected location."
-
-            $possiblePaths = @(
-              "C:\Program Files\National Instruments\LabVIEW 2021",
-              "C:\Program Files (x86)\National Instruments\LabVIEW 2021"
-            )
-
-            foreach ($path in $possiblePaths) {
-              if (Test-Path $path) {
-                Write-Host "Found LabVIEW directory: $path"
-                Get-ChildItem $path -Filter "LabVIEW.exe" -Recurse |
-                  Select-Object FullName
-              }
-            }
-
-            throw "LabVIEW 2021 executable was not found."
+          if (!(Test-Path $labview)) {
+              throw "LabVIEW executable not found: $labview"
           }
 
-          $file = Get-Item $labviewPath
+          $version = (Get-Item $labview).VersionInfo
 
           Write-Host ""
           Write-Host "LabVIEW installation verified."
-          Write-Host "Executable: $($file.FullName)"
-          Write-Host "File version: $($file.VersionInfo.FileVersion)"
-          Write-Host "Product version: $($file.VersionInfo.ProductVersion)"
+          Write-Host "Executable: $labview"
+          Write-Host "File version: $($version.FileVersion)"
+          Write-Host "Product version: $($version.ProductVersion)"
+
           Write-Host ""
           Write-Host "LabVIEW 2021 installation completed successfully."
 
-      - name: Activate LabVIEW
+      # --------------------------------------------------
+      # 6. Install VIPM Community Edition
+      # --------------------------------------------------
+      - name: Install VIPM Community Edition
+        shell: pwsh
+        run: |
+          $installer = Join-Path $env:RUNNER_TEMP "vipm-setup.exe"
+
+          $url = "https://traffic.libsyn.com/secure/jkinc/vipm-26.3.4056-windows-setup.exe"
+
+          Write-Host "Downloading VIPM Community Edition..."
+
+          Invoke-WebRequest -Uri $url -OutFile $installer
+
+          Write-Host "Installing VIPM..."
+
+          $process = Start-Process `
+              -FilePath $installer `
+              -ArgumentList "/exenoui /qn" `
+              -Wait `
+              -PassThru
+
+          Write-Host "VIPM installer exit code: $($process.ExitCode)"
+
+          if ($process.ExitCode -ne 0) {
+              throw "VIPM installation failed."
+          }
+
+          $vipm = "C:\Program Files\JKI\VI Package Manager\support\vipm.exe"
+
+          if (!(Test-Path $vipm)) {
+              throw "VIPM executable not found: $vipm"
+          }
+
+          Write-Host "VIPM installed successfully."
+
+      # --------------------------------------------------
+      # 7. Verify VIPM
+      # --------------------------------------------------
+      - name: Verify VIPM
         shell: pwsh
         env:
-          NI_LABVIEW_SERIAL: ${{ secrets.NI_LABVIEW_SERIAL }}
+          VIPM_COMMUNITY_EDITION: "1"
         run: |
-          $licenseManager = "C:\Program Files (x86)\National Instruments\Shared\License Manager\NILicensingCmd.exe"
+          $vipm = "C:\Program Files\JKI\VI Package Manager\support\vipm.exe"
 
-          if (!(Test-Path $licenseManager)) {
-              throw "NI License Manager command-line utility not found."
+          Write-Host "Checking VIPM version..."
+
+          & $vipm version
+
+          if ($LASTEXITCODE -ne 0) {
+              throw "VIPM version check failed."
           }
 
-          if ([string]::IsNullOrWhiteSpace($env:NI_LABVIEW_SERIAL)) {
-              throw "NI_LABVIEW_SERIAL secret is missing."
-          }
-
-          Write-Host "Attempting LabVIEW activation..."
-
-          & $licenseManager /silent /activateall /serialnumber $env:NI_LABVIEW_SERIAL
-
-          Write-Host "Activation command completed. Exit code: $LASTEXITCODE"
-
-      - name: Check NI licensing log
+      # --------------------------------------------------
+      # 8. Build TSC Pop-Up package
+      # --------------------------------------------------
+      - name: Build TSC Pop-Up package
         shell: pwsh
+        env:
+          VIPM_COMMUNITY_EDITION: "1"
         run: |
-          $log = "C:\ProgramData\National Instruments\License Manager\Data\Licensing.log"
+          $vipm = "C:\Program Files\JKI\VI Package Manager\support\vipm.exe"
+          $vipb = "build/TSC Pop-Up.vipb"
 
-          if (Test-Path $log) {
-              Write-Host "Licensing log found:"
-              Get-Content $log -Tail 100
+          if (!(Test-Path $vipb)) {
+              throw "VIPB file not found: $vipb"
           }
-          else {
-              Write-Host "No licensing log found."
+
+          Write-Host "=========================================="
+          Write-Host "Building TSC Pop-Up"
+          Write-Host "=========================================="
+
+          Write-Host "VIPB: $vipb"
+          Write-Host "LabVIEW: 2021 (64-bit)"
+
+          & $vipm build $vipb --labview-version 2021 --labview-bitness 64
+
+          $buildExitCode = $LASTEXITCODE
+
+          if ($buildExitCode -ne 0) {
+              throw "VIPM package build failed with exit code $buildExitCode."
           }
+
+          Write-Host ""
+          Write-Host "Build command completed successfully."
+
+          Write-Host ""
+          Write-Host "Searching for generated VIP packages..."
+
+          $packages = Get-ChildItem `
+              -Path $env:GITHUB_WORKSPACE `
+              -Filter "*.vip" `
+              -Recurse `
+              -File
+
+          if (!$packages) {
+              throw "Build reported success, but no VIP files were found."
+          }
+
+          foreach ($package in $packages) {
+              Write-Host "Generated: $($package.FullName)"
+              Write-Host "Size: $([math]::Round($package.Length / 1MB, 2)) MB"
+          }
+
+      # --------------------------------------------------
+      # 9. Upload generated VIP package
+      # --------------------------------------------------
+      - name: Upload VIP package
+        uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: tsc-pop-up-vip
+          path: '**/*.vip'
+          if-no-files-found: error
+          retention-days: 30
