@@ -309,99 +309,37 @@ jobs:
           if ($LASTEXITCODE -ne 0) {
               throw "VIPM version check failed."
           }
-
-      - name: Diagnose VIPM LabVIEW detection
+          
+      - name: Inspect LabVIEW and VIPM registration
         shell: pwsh
         env:
           VIPM_COMMUNITY_EDITION: "1"
         run: |
-          Write-Host "=== LabVIEW installation ==="
-
-          $labview = "C:\Program Files\National Instruments\LabVIEW 2021\LabVIEW.exe"
-
-          Get-Item $labview | Select-Object FullName
-
-          Write-Host ""
-          Write-Host "=== LabVIEW registry entries ==="
-
-          $registryPaths = @(
-              "HKLM:\SOFTWARE\National Instruments\LabVIEW",
-              "HKLM:\SOFTWARE\WOW6432Node\National Instruments\LabVIEW"
+          $paths = @(
+            "HKLM:\SOFTWARE\National Instruments\LabVIEW\21.0",
+            "HKLM:\SOFTWARE\WOW6432Node\National Instruments\LabVIEW\21.0"
           )
-
-          foreach ($path in $registryPaths) {
-              Write-Host "Checking $path"
-
-              if (Test-Path $path) {
-                  Get-ChildItem $path -Recurse |
-                      Select-Object Name, PSPath
-              }
-              else {
-                  Write-Host "Not found."
-              }
+      
+          foreach ($path in $paths) {
+            Write-Host "`n=== $path ==="
+            if (Test-Path $path) {
+              Get-ItemProperty $path | Format-List *
+            } else {
+              Write-Host "KEY NOT FOUND"
+            }
           }
-
-          Write-Host ""
-          Write-Host "=== VIPM version ==="
-
-          $vipm = "C:\Program Files\JKI\VI Package Manager\support\vipm.exe"
-
-          & $vipm version
-
-          Write-Host ""
-          Write-Host "=== VIPM configuration ==="
-
+      
+          Write-Host "`n=== VIPM Settings ==="
           $settings = "C:\ProgramData\JKI\VIPM\Settings.ini"
-
           if (Test-Path $settings) {
-              Get-Content $settings
+            Get-Content $settings
+          } else {
+            Write-Host "Settings.ini not found"
           }
-          else {
-              Write-Host "VIPM Settings.ini not found."
-          }
-
-      - name: Inspect LabVIEW and VIPM registration
-        shell: pwsh
-        run: |
-          Write-Host "=== LabVIEW registry keys ==="
-
-          $keys = @(
-              "HKLM\SOFTWARE\National Instruments\LabVIEW",
-              "HKLM\SOFTWARE\WOW6432Node\National Instruments\LabVIEW",
-              "HKCU\SOFTWARE\National Instruments\LabVIEW"
-          )
-
-          foreach ($key in $keys) {
-              Write-Host "`n--- $key ---"
-              reg.exe query $key /s 2>&1
-          }
-
-          Write-Host "`n=== Search NI registry for LabVIEW 2021 ==="
-
-          reg.exe query "HKLM\SOFTWARE\National Instruments" /s /f "21.0" 2>&1
-          reg.exe query "HKLM\SOFTWARE\WOW6432Node\National Instruments" /s /f "21.0" 2>&1
-
-          Write-Host "`n=== LabVIEW installation directory ==="
-
-          Get-ChildItem "C:\Program Files\National Instruments\LabVIEW 2021" |
-              Select-Object Name
-
-          Write-Host "`n=== VIPM configuration files ==="
-
-          $locations = @(
-              "C:\ProgramData\JKI",
-              "$env:APPDATA\JKI",
-              "$env:LOCALAPPDATA\JKI"
-          )
-
-          foreach ($location in $locations) {
-              if (Test-Path $location) {
-                  Write-Host "`n--- $location ---"
-                  Get-ChildItem $location -Recurse -Filter "Settings.ini" `
-                      -ErrorAction SilentlyContinue |
-                      Select-Object -ExpandProperty FullName
-              }
-          }
+      
+          Write-Host "`n=== VIPM Targets ==="
+          $vipm = "C:\Program Files\JKI\VI Package Manager\support\vipm.exe"
+          & $vipm help
 
       # --------------------------------------------------
       # 9. Build TSC Pop-Up package
