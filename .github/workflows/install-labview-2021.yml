@@ -310,33 +310,43 @@ jobs:
               throw "VIPM version check failed."
           }
 
-      - name: Inspect VIPM Desktop installation
+      - name: Initialize VIPM Desktop
         shell: pwsh
+        env:
+          VIPM_COMMUNITY_EDITION: "1"
         run: |
-          $vipmDir = "C:\Program Files\JKI\VI Package Manager"
-          $desktop = Join-Path $vipmDir "VI Package Manager.exe"
+          $desktop = "C:\Program Files\JKI\VI Package Manager\VI Package Manager.exe"
 
-          Write-Host "`n=== VIPM installation files ==="
-          Get-ChildItem $vipmDir -Force -Recurse -Depth 2 |
-            Select-Object FullName, Length
+          Write-Host "`n=== VIPM Desktop configuration ==="
+          Get-Content "C:\Program Files\JKI\VI Package Manager\VI Package Manager.ini"
 
-          Write-Host "`n=== VIPM Desktop executable ==="
-          if (Test-Path $desktop) {
-            Get-Item $desktop | Select-Object FullName, Length
-            (Get-Item $desktop).VersionInfo |
-              Format-List FileVersion, ProductVersion
+          Write-Host "`n=== Launching VIPM Desktop ==="
+          $process = Start-Process -FilePath $desktop -PassThru
+
+          Write-Host "Started VIPM Desktop. PID: $($process.Id)"
+
+          Start-Sleep -Seconds 45
+
+          Write-Host "`n=== VIPM processes ==="
+          Get-Process |
+            Where-Object { $_.ProcessName -match "vipm" } |
+            Select-Object ProcessName, Id, StartTime, Path
+
+          Write-Host "`n=== VIPM configuration after launch ==="
+          Get-ChildItem "C:\ProgramData\JKI\VIPM" -Force -Recurse |
+            Select-Object FullName, Length, LastWriteTime
+
+          Write-Host "`n=== User VIPM configuration ==="
+          $userConfig = Join-Path $env:APPDATA "JKI"
+          if (Test-Path $userConfig) {
+            Get-ChildItem $userConfig -Force -Recurse |
+              Select-Object FullName, Length, LastWriteTime
           } else {
-            Write-Host "VIPM Desktop executable not found"
+            Write-Host "No JKI directory under AppData\Roaming"
           }
 
-          Write-Host "`n=== VIPM ProgramData contents ==="
-          Get-ChildItem "C:\ProgramData\JKI\VIPM" -Force -Recurse |
-            Select-Object FullName, Length
-
-          Write-Host "`n=== VIPM-related processes ==="
-          Get-Process |
-            Where-Object { $_.ProcessName -match "vipm|labview" } |
-            Select-Object ProcessName, Id, Path
+          Write-Host "`n=== VIPM CLI build help ==="
+          & "C:\Program Files\JKI\VI Package Manager\support\vipm.exe" build --help
 
       # --------------------------------------------------
       # 9. Build TSC Pop-Up package
