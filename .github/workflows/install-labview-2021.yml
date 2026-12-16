@@ -252,3 +252,16 @@ jobs:
           & $licenseManager /silent /activateall /serialnumber $env:NI_LABVIEW_SERIAL
 
           Write-Host "Activation command completed. Exit code: $LASTEXITCODE"
+
+      - name: Check NI licensing log
+        shell: pwsh
+        run: |
+          $log = "C:\ProgramData\National Instruments\License Manager\Data\Licensing.log"
+
+          if (Test-Path $log) {
+              Write-Host "Licensing log found:"
+              Get-Content $log -Tail 100
+          }
+          else {
+              Write-Host "No licensing log found."
+          }
