@@ -313,6 +313,7 @@ jobs:
       # --------------------------------------------------
       # 9. Build TSC Pop-Up package
       # --------------------------------------------------
+
       - name: Build TSC Pop-Up package
         shell: pwsh
         env:
@@ -325,16 +326,27 @@ jobs:
               throw "VIPB file not found: $vipb"
           }
 
-          Write-Host "Building TSC Pop-Up..."
-          Write-Host "LabVIEW: 2021 (64-bit)"
+          Write-Host "=========================================="
+          Write-Host "Building TSC Pop-Up"
+          Write-Host "=========================================="
 
-          & $vipm build $vipb --labview-version 2021 --labview-bitness 64
+          Write-Host "VIPB: $vipb"
 
-          if ($LASTEXITCODE -ne 0) {
-              throw "VIPM package build failed with exit code $LASTEXITCODE."
+          Write-Host ""
+          Write-Host "Running VIPM build without LabVIEW version selection..."
+
+          & $vipm build $vipb
+
+          $buildExitCode = $LASTEXITCODE
+
+          if ($buildExitCode -ne 0) {
+              throw "VIPM package build failed with exit code $buildExitCode."
           }
 
-          Write-Host "Build command completed."
+          Write-Host "Build command completed successfully."
+
+          Write-Host ""
+          Write-Host "Searching for generated VIP packages..."
 
           $packages = Get-ChildItem `
               -Path $env:GITHUB_WORKSPACE `
@@ -343,7 +355,7 @@ jobs:
               -File
 
           if (!$packages) {
-              throw "Build completed but no VIP files were found."
+              throw "Build reported success, but no VIP files were found."
           }
 
           foreach ($package in $packages) {
