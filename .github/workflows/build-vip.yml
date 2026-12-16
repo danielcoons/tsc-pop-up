@@ -1,0 +1,23 @@
+
+name: VIP Build CI
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-2022
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify Windows environment
+        shell: pwsh
+        run: |
+          Write-Host "Windows runner is working"
+          Get-ComputerInfo | Select-Object WindowsProductName
+          Write-Host "Repository: $env:GITHUB_WORKSPACE"
+          Get-ChildItem
