@@ -1,4 +1,3 @@
-
 name: LabVIEW 2021 - VIPM Build
 
 on:
@@ -12,12 +11,6 @@ jobs:
     name: Install LabVIEW and Build VIP
     runs-on: windows-2022
     timeout-minutes: 90
-
-    env:
-      R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
-      R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
-      R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
-      R2_BUCKET_NAME: ${{ secrets.R2_BUCKET_NAME }}
 
     steps:
       # --------------------------------------------------
@@ -57,13 +50,10 @@ jobs:
           $isoName = "ni-labview-2021_21.1.6_offline.iso"
           $isoPath = Join-Path $env:RUNNER_TEMP $isoName
 
-          Write-Host "Checking available disk space..."
-          Get-PSDrive -Name D | Format-List
-
-          Write-Host "Downloading LabVIEW ISO from Cloudflare R2..."
+          Write-Host "Downloading LabVIEW ISO..."
 
           rclone copyto `
-            "r2:$env:R2_BUCKET_NAME/$isoName" `
+            "r2:${{ secrets.R2_BUCKET_NAME }}/$isoName" `
             $isoPath `
             --progress `
             --transfers 4 `
@@ -77,17 +67,11 @@ jobs:
               throw "Downloaded ISO was not found."
           }
 
-          $file = Get-Item $isoPath
-          Write-Host "Downloaded size: $([math]::Round($file.Length / 1GB, 3)) GB"
-
-          Write-Host "Verifying SHA256..."
-
           $expectedHash = "B49C9C2B162F5C760256044017FD84DF94E40A63516A4DFEE5F50388D476BC75"
-
           $actualHash = (Get-FileHash $isoPath -Algorithm SHA256).Hash
 
-          Write-Host "Expected: $expectedHash"
-          Write-Host "Actual:   $actualHash"
+          Write-Host "Expected SHA256: $expectedHash"
+          Write-Host "Actual SHA256:   $actualHash"
 
           if ($actualHash -ne $expectedHash) {
               throw "ISO SHA256 verification failed."
@@ -96,7 +80,7 @@ jobs:
           Write-Host "ISO download and verification successful."
 
       # --------------------------------------------------
-      # 4. Install LabVIEW 2021
+      # 4. Install LabVIEW 2021 with monitoring
       # --------------------------------------------------
       - name: Install LabVIEW 2021
         shell: pwsh
@@ -104,15 +88,17 @@ jobs:
           LABVIEW_ISO_PATH: D:\a\_temp\ni-labview-2021_21.1.6_offline.iso
         run: |
           $isoPath = $env:LABVIEW_ISO_PATH
-
-          if (!(Test-Path $isoPath)) {
-              throw "LabVIEW ISO not found: $isoPath"
-          }
-
           $mounted = $false
+          $process = $null
 
           try {
-              Write-Host "Mounting LabVIEW ISO..."
+              Write-Host "$(Get-Date -Format o) Checking ISO..."
+
+              if (!(Test-Path $isoPath)) {
+                  throw "LabVIEW ISO not found: $isoPath"
+              }
+
+              Write-Host "$(Get-Date -Format o) Mounting ISO..."
 
               $image = Mount-DiskImage -ImagePath $isoPath -PassThru
               $mounted = $true
@@ -130,8 +116,7 @@ jobs:
                   throw "NI Install.exe not found: $installer"
               }
 
-              Write-Host "Installer: $installer"
-              Write-Host "Starting silent LabVIEW installation..."
+              Write-Host "$(Get-Date -Format o) Installer located: $installer"
 
               $arguments = @(
                   "--quiet"
@@ -141,11 +126,47 @@ jobs:
                   "--hide-completion"
               )
 
+              Write-Host "$(Get-Date -Format o) Starting NI installation..."
+
               $process = Start-Process `
                   -FilePath $installer `
                   -ArgumentList $arguments `
-                  -Wait `
                   -PassThru
+
+              Write-Host "Installer PID: $($process.Id)"
+
+              $start = Get-Date
+              $lastLogCheck = Get-Date
+              $timeoutMinutes = 45
+
+              while (!$process.HasExited) {
+                  Start-Sleep -Seconds 60
+                  $process.Refresh()
+
+                  $elapsed = [math]::Round(((Get-Date) - $start).TotalMinutes, 1)
+
+                  Write-Host ""
+                  Write-Host "=========================================="
+                  Write-Host "$(Get-Date -Format o)"
+                  Write-Host "NI installer still running."
+                  Write-Host "Elapsed time: $elapsed minutes"
+                  Write-Host "Installer PID: $($process.Id)"
+                  Write-Host "=========================================="
+
+                  Write-Host ""
+                  Write-Host "=== NI-related processes ==="
+
+                  Get-Process -ErrorAction SilentlyContinue |
+                      Where-Object {
+                          $_.ProcessName -match "ni|setup|install|nipkg"
+                      } |
+                      Select-Object ProcessName, Id, CPU |
+                      Format-Table -AutoSize
+
+                  if ($elapsed -ge $timeoutMinutes) {
+                      throw "NI installation exceeded $timeoutMinutes minutes."
+                  }
+              }
 
               $exitCode = $process.ExitCode
 
@@ -172,13 +193,54 @@ jobs:
           finally {
               if ($mounted) {
                   Write-Host "Dismounting LabVIEW ISO..."
-
                   Dismount-DiskImage -ImagePath $isoPath -ErrorAction Continue
               }
           }
 
       # --------------------------------------------------
-      # 5. Verify LabVIEW installation
+      # 5. Collect NI installation logs
+      # --------------------------------------------------
+      - name: Collect NI installation logs
+        if: always()
+        shell: pwsh
+        run: |
+          $locations = @(
+              "C:\ProgramData\National Instruments\NI Package Manager\Logs",
+              "C:\ProgramData\National Instruments\NI Package Manager",
+              "C:\ProgramData\National Instruments"
+          )
+
+          foreach ($location in $locations) {
+              if (Test-Path $location) {
+                  Write-Host ""
+                  Write-Host "=== $location ==="
+
+                  Get-ChildItem $location -File -Recurse -ErrorAction SilentlyContinue |
+                      Where-Object {
+                          $_.Extension -in @(".log", ".txt")
+                      } |
+                      Sort-Object LastWriteTime -Descending |
+                      Select-Object -First 10 |
+                      ForEach-Object {
+                          Write-Host ""
+                          Write-Host "--- $($_.FullName) ---"
+                          Get-Content $_.FullName -Tail 80 -ErrorAction SilentlyContinue
+                      }
+              }
+          }
+
+          Write-Host ""
+          Write-Host "=== NI-related processes remaining ==="
+
+          Get-Process -ErrorAction SilentlyContinue |
+              Where-Object {
+                  $_.ProcessName -match "ni|setup|install|nipkg"
+              } |
+              Select-Object ProcessName, Id, CPU |
+              Format-Table -AutoSize
+
+      # --------------------------------------------------
+      # 6. Verify LabVIEW installation
       # --------------------------------------------------
       - name: Verify LabVIEW 2021
         shell: pwsh
@@ -193,17 +255,13 @@ jobs:
 
           $version = (Get-Item $labview).VersionInfo
 
-          Write-Host ""
           Write-Host "LabVIEW installation verified."
           Write-Host "Executable: $labview"
           Write-Host "File version: $($version.FileVersion)"
           Write-Host "Product version: $($version.ProductVersion)"
 
-          Write-Host ""
-          Write-Host "LabVIEW 2021 installation completed successfully."
-
       # --------------------------------------------------
-      # 6. Install VIPM Community Edition
+      # 7. Install VIPM Community Edition
       # --------------------------------------------------
       - name: Install VIPM Community Edition
         shell: pwsh
@@ -212,7 +270,7 @@ jobs:
 
           $url = "https://traffic.libsyn.com/secure/jkinc/vipm-26.3.4056-windows-setup.exe"
 
-          Write-Host "Downloading VIPM Community Edition..."
+          Write-Host "Downloading VIPM..."
 
           Invoke-WebRequest -Uri $url -OutFile $installer
 
@@ -224,10 +282,8 @@ jobs:
               -Wait `
               -PassThru
 
-          Write-Host "VIPM installer exit code: $($process.ExitCode)"
-
           if ($process.ExitCode -ne 0) {
-              throw "VIPM installation failed."
+              throw "VIPM installation failed: $($process.ExitCode)"
           }
 
           $vipm = "C:\Program Files\JKI\VI Package Manager\support\vipm.exe"
@@ -239,7 +295,7 @@ jobs:
           Write-Host "VIPM installed successfully."
 
       # --------------------------------------------------
-      # 7. Verify VIPM
+      # 8. Verify VIPM
       # --------------------------------------------------
       - name: Verify VIPM
         shell: pwsh
@@ -248,8 +304,6 @@ jobs:
         run: |
           $vipm = "C:\Program Files\JKI\VI Package Manager\support\vipm.exe"
 
-          Write-Host "Checking VIPM version..."
-
           & $vipm version
 
           if ($LASTEXITCODE -ne 0) {
@@ -257,7 +311,7 @@ jobs:
           }
 
       # --------------------------------------------------
-      # 8. Build TSC Pop-Up package
+      # 9. Build TSC Pop-Up package
       # --------------------------------------------------
       - name: Build TSC Pop-Up package
         shell: pwsh
@@ -271,26 +325,16 @@ jobs:
               throw "VIPB file not found: $vipb"
           }
 
-          Write-Host "=========================================="
-          Write-Host "Building TSC Pop-Up"
-          Write-Host "=========================================="
-
-          Write-Host "VIPB: $vipb"
+          Write-Host "Building TSC Pop-Up..."
           Write-Host "LabVIEW: 2021 (64-bit)"
 
           & $vipm build $vipb --labview-version 2021 --labview-bitness 64
 
-          $buildExitCode = $LASTEXITCODE
-
-          if ($buildExitCode -ne 0) {
-              throw "VIPM package build failed with exit code $buildExitCode."
+          if ($LASTEXITCODE -ne 0) {
+              throw "VIPM package build failed with exit code $LASTEXITCODE."
           }
 
-          Write-Host ""
-          Write-Host "Build command completed successfully."
-
-          Write-Host ""
-          Write-Host "Searching for generated VIP packages..."
+          Write-Host "Build command completed."
 
           $packages = Get-ChildItem `
               -Path $env:GITHUB_WORKSPACE `
@@ -299,7 +343,7 @@ jobs:
               -File
 
           if (!$packages) {
-              throw "Build reported success, but no VIP files were found."
+              throw "Build completed but no VIP files were found."
           }
 
           foreach ($package in $packages) {
@@ -308,7 +352,7 @@ jobs:
           }
 
       # --------------------------------------------------
-      # 9. Upload generated VIP package
+      # 10. Upload VIP package
       # --------------------------------------------------
       - name: Upload VIP package
         uses: actions/upload-artifact@v4
