@@ -360,6 +360,49 @@ jobs:
               Write-Host "VIPM Settings.ini not found."
           }
 
+      - name: Inspect LabVIEW and VIPM registration
+        shell: pwsh
+        run: |
+          Write-Host "=== LabVIEW registry keys ==="
+
+          $keys = @(
+              "HKLM\SOFTWARE\National Instruments\LabVIEW",
+              "HKLM\SOFTWARE\WOW6432Node\National Instruments\LabVIEW",
+              "HKCU\SOFTWARE\National Instruments\LabVIEW"
+          )
+
+          foreach ($key in $keys) {
+              Write-Host "`n--- $key ---"
+              reg.exe query $key /s 2>&1
+          }
+
+          Write-Host "`n=== Search NI registry for LabVIEW 2021 ==="
+
+          reg.exe query "HKLM\SOFTWARE\National Instruments" /s /f "21.0" 2>&1
+          reg.exe query "HKLM\SOFTWARE\WOW6432Node\National Instruments" /s /f "21.0" 2>&1
+
+          Write-Host "`n=== LabVIEW installation directory ==="
+
+          Get-ChildItem "C:\Program Files\National Instruments\LabVIEW 2021" |
+              Select-Object Name
+
+          Write-Host "`n=== VIPM configuration files ==="
+
+          $locations = @(
+              "C:\ProgramData\JKI",
+              "$env:APPDATA\JKI",
+              "$env:LOCALAPPDATA\JKI"
+          )
+
+          foreach ($location in $locations) {
+              if (Test-Path $location) {
+                  Write-Host "`n--- $location ---"
+                  Get-ChildItem $location -Recurse -Filter "Settings.ini" `
+                      -ErrorAction SilentlyContinue |
+                      Select-Object -ExpandProperty FullName
+              }
+          }
+
       # --------------------------------------------------
       # 9. Build TSC Pop-Up package
       # --------------------------------------------------
