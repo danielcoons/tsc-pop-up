@@ -14,10 +14,39 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Verify Windows environment
+      - name: Install VIPM Community
         shell: pwsh
         run: |
-          Write-Host "Windows runner is working"
-          Get-ComputerInfo | Select-Object WindowsProductName
-          Write-Host "Repository: $env:GITHUB_WORKSPACE"
-          Get-ChildItem
+          $ProgressPreference = 'SilentlyContinue'
+
+          $installer = "$env:TEMP\vipm-setup.exe"
+
+          Invoke-WebRequest `
+            -Uri "https://traffic.libsyn.com/secure/jkinc/vipm-26.3.4056-windows-setup.exe" `
+            -OutFile $installer
+
+          $process = Start-Process `
+            -Wait `
+            -PassThru `
+            -FilePath $installer `
+            -ArgumentList "/exenoui /qn"
+
+          if ($process.ExitCode -ne 0) {
+            throw "VIPM installation failed"
+          }
+
+          Remove-Item $installer -Force
+
+      - name: Verify VIPM
+        shell: pwsh
+        run: |
+          $vipmPath = "$env:ProgramFiles\JKI\VIPM"
+
+          if (!(Test-Path $vipmPath)) {
+            throw "VIPM directory not found"
+          }
+
+          Add-Content $env:GITHUB_PATH $vipmPath
+
+          vipm --version
+          vipm --help
