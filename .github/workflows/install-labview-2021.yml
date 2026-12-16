@@ -310,47 +310,37 @@ jobs:
               throw "VIPM version check failed."
           }
           
-      - name: Inspect VIPM initialization and LabVIEW targets
+      - name: Diagnose LabVIEW target discovery
         shell: pwsh
         env:
           VIPM_COMMUNITY_EDITION: "1"
         run: |
           $vipm = "C:\Program Files\JKI\VI Package Manager\support\vipm.exe"
       
-          Write-Host "`n=== VIPM ABOUT ==="
-          & $vipm about
+          Write-Host "`n=== LabVIEW registry: 64-bit view ==="
+          reg.exe query "HKLM\SOFTWARE\National Instruments\LabVIEW\21.0" /s
       
-          Write-Host "`n=== VIPM INSTALLATION ==="
-          Get-ChildItem "C:\Program Files\JKI\VI Package Manager" -Force |
-            Select-Object Name, FullName
+          Write-Host "`n=== LabVIEW registry: 32-bit view ==="
+          reg.exe query "HKLM\SOFTWARE\WOW6432Node\National Instruments\LabVIEW\21.0" /s
       
-          Write-Host "`n=== VIPM PROGRAMDATA ==="
-          $vipmData = "C:\ProgramData\JKI\VIPM"
+          Write-Host "`n=== LabVIEW installation directories ==="
+          Get-ChildItem "C:\Program Files\National Instruments" -Directory |
+            Select-Object FullName
       
-          if (Test-Path $vipmData) {
-            Get-ChildItem $vipmData -Force -Recurse |
-              Select-Object FullName, Length
+          Write-Host "`n=== LabVIEW executable ==="
+          $lv = "C:\Program Files\National Instruments\LabVIEW 2021\LabVIEW.exe"
+          if (Test-Path $lv) {
+            Get-Item $lv | Select-Object FullName, Length
+            (Get-Item $lv).VersionInfo | Format-List FileVersion, ProductVersion
           } else {
-            Write-Host "VIPM ProgramData directory does not exist"
+            Write-Host "LabVIEW.exe not found"
           }
       
-          Write-Host "`n=== LABVIEW REGISTRY VERSIONS ==="
-          $lvRoot = "HKLM:\SOFTWARE\National Instruments\LabVIEW"
+          Write-Host "`n=== VIPM top-level help ==="
+          & $vipm help
       
-          if (Test-Path $lvRoot) {
-            Get-ChildItem $lvRoot |
-              ForEach-Object {
-                Write-Host "`n$($_.Name)"
-                Get-ItemProperty $_.PSPath |
-                  Format-List VersionString, Version, Path, Type, ProductName
-              }
-          }
-      
-          Write-Host "`n=== VIPM BUILD HELP ==="
-          & $vipm build --help
-      
-          Write-Host "`n=== VIPM VERSION ==="
-          & $vipm version
+          Write-Host "`n=== VIPM targets command help (if supported) ==="
+          & $vipm targets --help
 
       # --------------------------------------------------
       # 9. Build TSC Pop-Up package
