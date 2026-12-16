@@ -173,49 +173,62 @@ jobs:
             throw "VIPM CLI verification failed."
           }
 
-      - name: Diagnose VIPM Desktop startup
+      - name: Initialize VIPM Desktop
         shell: pwsh
         env:
           VIPM_COMMUNITY_EDITION: "1"
         run: |
           $desktop = "C:\Program Files\JKI\VI Package Manager\VI Package Manager.exe"
+          $vipm = "C:\Program Files\JKI\VI Package Manager\support\vipm.exe"
 
-          Write-Host "`n=== Current runner identity ==="
-          whoami
+          Write-Host "`n=== Launching VIPM Desktop ==="
 
-          Write-Host "Is administrator:"
-          ([Security.Principal.WindowsPrincipal] `
-            [Security.Principal.WindowsIdentity]::GetCurrent()
-          ).IsInRole(
-            [Security.Principal.WindowsBuiltInRole]::Administrator
-          )
-
-          Write-Host "`n=== Launch VIPM Desktop ==="
           $process = Start-Process -FilePath $desktop -PassThru
+          Write-Host "Initial PID: $($process.Id)"
 
-          Write-Host "PID: $($process.Id)"
+          for ($i = 1; $i -le 6; $i++) {
+            Start-Sleep -Seconds 30
 
-          if (-not $process.WaitForExit(30000)) {
-            Write-Host "VIPM is still running after 30 seconds."
-            Stop-Process -Id $process.Id -Force
-          } else {
-            Write-Host "VIPM exited."
-            Write-Host "Exit code: $($process.ExitCode)"
+            Write-Host "`n=== Initialization check $i of 6 ==="
+
+            Get-Process |
+              Where-Object {
+                $_.ProcessName -match "vipm"
+              } |
+              Select-Object ProcessName, Id, StartTime
+
+            Write-Host "`n=== VIPM ProgramData ==="
+            Get-ChildItem "C:\ProgramData\JKI\VIPM" `
+              -Force -Recurse -ErrorAction SilentlyContinue |
+              Select-Object FullName, Length, LastWriteTime
           }
 
-          Write-Host "`n=== Recent application errors ==="
-          $since = (Get-Date).AddMinutes(-5)
+          Write-Host "`n=== VIPM user configuration ==="
+          $userPaths = @(
+            "$env:APPDATA\JKI",
+            "$env:LOCALAPPDATA\JKI"
+          )
 
-          Get-WinEvent -FilterHashtable @{
-            LogName = 'Application'
-            StartTime = $since
-          } -ErrorAction SilentlyContinue |
+          foreach ($path in $userPaths) {
+            if (Test-Path $path) {
+              Get-ChildItem $path -Force -Recurse |
+                Select-Object FullName, Length, LastWriteTime
+            }
+          }
+
+          Write-Host "`n=== VIPM process state ==="
+          Get-Process |
             Where-Object {
-              $_.ProviderName -match 'Application Error|Windows Error Reporting|.NET Runtime' -or
-              $_.Message -match 'VI Package Manager|VIPM'
+              $_.ProcessName -match "vipm"
             } |
-            Select-Object -First 10 TimeCreated, ProviderName, Id, Message |
-            Format-List
+            Select-Object ProcessName, Id, StartTime, Path
+
+          Write-Host "`n=== Build VIPB ==="
+          & $vipm build "build/TSC Pop-Up.vipb"
+
+          if ($LASTEXITCODE -ne 0) {
+            throw "VIPM build failed: $LASTEXITCODE"
+          }
 
       - name: Build VIP package
         shell: pwsh
