@@ -1,4 +1,5 @@
-name: LabVIEW 2021 - VIPM Build
+
+name: Build TSC Pop-Up
 
 on:
   workflow_dispatch:
@@ -8,407 +9,262 @@ permissions:
 
 jobs:
   build:
-    name: Install LabVIEW and Build VIP
+    name: Build VIP
     runs-on: windows-2022
     timeout-minutes: 90
 
+    env:
+      VIPM_COMMUNITY_EDITION: "1"
+
     steps:
-      # --------------------------------------------------
-      # 1. Checkout repository
-      # --------------------------------------------------
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      # --------------------------------------------------
-      # 2. Install rclone
-      # --------------------------------------------------
       - name: Install rclone
         shell: pwsh
         run: |
-          choco install rclone --yes --no-progress
-
-          if ($LASTEXITCODE -ne 0) {
-              throw "rclone installation failed."
-          }
-
+          choco install rclone -y --no-progress
           rclone version
 
-      # --------------------------------------------------
-      # 3. Download LabVIEW ISO from Cloudflare R2
-      # --------------------------------------------------
-      - name: Download LabVIEW 2021 ISO
+      - name: Download LabVIEW ISO from Cloudflare R2
         shell: pwsh
         env:
-          RCLONE_CONFIG_R2_TYPE: s3
-          RCLONE_CONFIG_R2_PROVIDER: Cloudflare
-          RCLONE_CONFIG_R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
-          RCLONE_CONFIG_R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
-          RCLONE_CONFIG_R2_ENDPOINT: https://${{ secrets.R2_ACCOUNT_ID }}.r2.cloudflarestorage.com
-          RCLONE_CONFIG_R2_REGION: auto
-          RCLONE_CONFIG_R2_NO_CHECK_BUCKET: "true"
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_BUCKET_NAME: ${{ secrets.R2_BUCKET_NAME }}
         run: |
+          $env:RCLONE_CONFIG_R2_TYPE = "s3"
+          $env:RCLONE_CONFIG_R2_PROVIDER = "Cloudflare"
+          $env:RCLONE_CONFIG_R2_ACCESS_KEY_ID = $env:R2_ACCESS_KEY_ID
+          $env:RCLONE_CONFIG_R2_SECRET_ACCESS_KEY = $env:R2_SECRET_ACCESS_KEY
+          $env:RCLONE_CONFIG_R2_ENDPOINT = "https://$($env:R2_ACCOUNT_ID).r2.cloudflarestorage.com"
+          $env:RCLONE_CONFIG_R2_NO_CHECK_BUCKET = "true"
+
           $isoName = "ni-labview-2021_21.1.6_offline.iso"
           $isoPath = Join-Path $env:RUNNER_TEMP $isoName
 
-          Write-Host "Downloading LabVIEW ISO..."
-
-          rclone copyto `
-            "r2:${{ secrets.R2_BUCKET_NAME }}/$isoName" `
-            $isoPath `
-            --progress `
-            --transfers 4 `
-            --checkers 8
+          rclone copyto "r2:$($env:R2_BUCKET_NAME)/$isoName" $isoPath
 
           if ($LASTEXITCODE -ne 0) {
-              throw "LabVIEW ISO download failed."
+            throw "R2 download failed."
           }
 
-          if (!(Test-Path $isoPath)) {
-              throw "Downloaded ISO was not found."
+          if (-not (Test-Path $isoPath)) {
+            throw "ISO download not found."
           }
+
+          $hash = (Get-FileHash $isoPath -Algorithm SHA256).Hash
+          Write-Host "Downloaded ISO SHA256: $hash"
 
           $expectedHash = "B49C9C2B162F5C760256044017FD84DF94E40A63516A4DFEE5F50388D476BC75"
-          $actualHash = (Get-FileHash $isoPath -Algorithm SHA256).Hash
 
-          Write-Host "Expected SHA256: $expectedHash"
-          Write-Host "Actual SHA256:   $actualHash"
-
-          if ($actualHash -ne $expectedHash) {
-              throw "ISO SHA256 verification failed."
+          if ($hash -ne $expectedHash) {
+            throw "ISO SHA256 verification failed."
           }
 
-          Write-Host "ISO download and verification successful."
+          "LABVIEW_ISO_PATH=$isoPath" |
+            Out-File -FilePath $env:GITHUB_ENV -Append
 
-      # --------------------------------------------------
-      # 4. Install LabVIEW 2021 with monitoring
-      # --------------------------------------------------
       - name: Install LabVIEW 2021
         shell: pwsh
-        env:
-          LABVIEW_ISO_PATH: D:\a\_temp\ni-labview-2021_21.1.6_offline.iso
         run: |
           $isoPath = $env:LABVIEW_ISO_PATH
-          $mounted = $false
-          $process = $null
+          $mount = Mount-DiskImage -ImagePath $isoPath -PassThru
 
           try {
-              Write-Host "$(Get-Date -Format o) Checking ISO..."
+            $drive = ($mount | Get-Volume).DriveLetter + ":"
+            $installer = Join-Path $drive "Install.exe"
 
-              if (!(Test-Path $isoPath)) {
-                  throw "LabVIEW ISO not found: $isoPath"
+            if (-not (Test-Path $installer)) {
+              throw "NI installer not found at $installer"
+            }
+
+            $arguments = @(
+              "--quiet"
+              "--accept-eulas"
+              "--prevent-reboot"
+              "--prevent-activation"
+              "--hide-completion"
+            )
+
+            Write-Host "Starting LabVIEW installer..."
+
+            $process = Start-Process `
+              -FilePath $installer `
+              -ArgumentList $arguments `
+              -PassThru
+
+            $timeout = [TimeSpan]::FromMinutes(45)
+            $watch = [Diagnostics.Stopwatch]::StartNew()
+
+            while (-not $process.HasExited) {
+              if ($watch.Elapsed -gt $timeout) {
+                throw "LabVIEW installation exceeded 45 minutes."
               }
 
-              Write-Host "$(Get-Date -Format o) Mounting ISO..."
+              Start-Sleep -Seconds 60
+              $process.Refresh()
 
-              $image = Mount-DiskImage -ImagePath $isoPath -PassThru
-              $mounted = $true
+              Write-Host "Installation elapsed: $($watch.Elapsed)"
+              Get-Process |
+                Where-Object {
+                  $_.ProcessName -match "nipkg|ni|install"
+                } |
+                Select-Object ProcessName, Id
+            }
 
-              $volume = $image | Get-Volume
-              $driveLetter = $volume.DriveLetter
+            Write-Host "Installer exit code: $($process.ExitCode)"
 
-              if (!$driveLetter) {
-                  throw "Could not determine mounted ISO drive letter."
-              }
-
-              $installer = "${driveLetter}:\Install.exe"
-
-              if (!(Test-Path $installer)) {
-                  throw "NI Install.exe not found: $installer"
-              }
-
-              Write-Host "$(Get-Date -Format o) Installer located: $installer"
-
-              $arguments = @(
-                  "--quiet"
-                  "--accept-eulas"
-                  "--prevent-reboot"
-                  "--prevent-activation"
-                  "--hide-completion"
-              )
-
-              Write-Host "$(Get-Date -Format o) Starting NI installation..."
-
-              $process = Start-Process `
-                  -FilePath $installer `
-                  -ArgumentList $arguments `
-                  -PassThru
-
-              Write-Host "Installer PID: $($process.Id)"
-
-              $start = Get-Date
-              $lastLogCheck = Get-Date
-              $timeoutMinutes = 45
-
-              while (!$process.HasExited) {
-                  Start-Sleep -Seconds 60
-                  $process.Refresh()
-
-                  $elapsed = [math]::Round(((Get-Date) - $start).TotalMinutes, 1)
-
-                  Write-Host ""
-                  Write-Host "=========================================="
-                  Write-Host "$(Get-Date -Format o)"
-                  Write-Host "NI installer still running."
-                  Write-Host "Elapsed time: $elapsed minutes"
-                  Write-Host "Installer PID: $($process.Id)"
-                  Write-Host "=========================================="
-
-                  Write-Host ""
-                  Write-Host "=== NI-related processes ==="
-
-                  Get-Process -ErrorAction SilentlyContinue |
-                      Where-Object {
-                          $_.ProcessName -match "ni|setup|install|nipkg"
-                      } |
-                      Select-Object ProcessName, Id, CPU |
-                      Format-Table -AutoSize
-
-                  if ($elapsed -ge $timeoutMinutes) {
-                      throw "NI installation exceeded $timeoutMinutes minutes."
-                  }
-              }
-
-              $exitCode = $process.ExitCode
-
-              Write-Host "NI installer exit code: $exitCode"
-
-              switch ($exitCode) {
-                  0 {
-                      Write-Host "Installation completed successfully."
-                  }
-
-                  -125071 {
-                      Write-Warning "Installation succeeded, but a reboot is required."
-                  }
-
-                  -126300 {
-                      throw "Only NI Package Manager was installed. A reboot and second installation pass are required."
-                  }
-
-                  default {
-                      throw "NI installation failed with exit code $exitCode."
-                  }
-              }
+            if ($process.ExitCode -notin @(0, -125071)) {
+              throw "LabVIEW installation failed with exit code $($process.ExitCode)"
+            }
           }
           finally {
-              if ($mounted) {
-                  Write-Host "Dismounting LabVIEW ISO..."
-                  Dismount-DiskImage -ImagePath $isoPath -ErrorAction Continue
-              }
+            Dismount-DiskImage -ImagePath $isoPath -ErrorAction SilentlyContinue
           }
 
-      # --------------------------------------------------
-      # 5. Collect NI installation logs
-      # --------------------------------------------------
-      - name: Collect NI installation logs
-        if: always()
+      - name: Verify LabVIEW installation
         shell: pwsh
         run: |
-          $locations = @(
-              "C:\ProgramData\National Instruments\NI Package Manager\Logs",
-              "C:\ProgramData\National Instruments\NI Package Manager",
-              "C:\ProgramData\National Instruments"
-          )
+          $lv = "C:\Program Files\National Instruments\LabVIEW 2021\LabVIEW.exe"
 
-          foreach ($location in $locations) {
-              if (Test-Path $location) {
-                  Write-Host ""
-                  Write-Host "=== $location ==="
-
-                  Get-ChildItem $location -File -Recurse -ErrorAction SilentlyContinue |
-                      Where-Object {
-                          $_.Extension -in @(".log", ".txt")
-                      } |
-                      Sort-Object LastWriteTime -Descending |
-                      Select-Object -First 10 |
-                      ForEach-Object {
-                          Write-Host ""
-                          Write-Host "--- $($_.FullName) ---"
-                          Get-Content $_.FullName -Tail 80 -ErrorAction SilentlyContinue
-                      }
-              }
+          if (-not (Test-Path $lv)) {
+            throw "LabVIEW.exe not found."
           }
 
-          Write-Host ""
-          Write-Host "=== NI-related processes remaining ==="
-
-          Get-Process -ErrorAction SilentlyContinue |
-              Where-Object {
-                  $_.ProcessName -match "ni|setup|install|nipkg"
-              } |
-              Select-Object ProcessName, Id, CPU |
-              Format-Table -AutoSize
-
-      # --------------------------------------------------
-      # 6. Verify LabVIEW installation
-      # --------------------------------------------------
-      - name: Verify LabVIEW 2021
-        shell: pwsh
-        run: |
-          $labview = "C:\Program Files\National Instruments\LabVIEW 2021\LabVIEW.exe"
-
-          Write-Host "Checking for LabVIEW executable..."
-
-          if (!(Test-Path $labview)) {
-              throw "LabVIEW executable not found: $labview"
-          }
-
-          $version = (Get-Item $labview).VersionInfo
+          $version = (Get-Item $lv).VersionInfo
 
           Write-Host "LabVIEW installation verified."
-          Write-Host "Executable: $labview"
+          Write-Host "Executable: $lv"
           Write-Host "File version: $($version.FileVersion)"
-          Write-Host "Product version: $($version.ProductVersion)"
 
-      # --------------------------------------------------
-      # 7. Install VIPM Community Edition
-      # --------------------------------------------------
+          Write-Host "`n=== LabVIEW registry ==="
+          reg.exe query "HKLM\SOFTWARE\National Instruments\LabVIEW\21.0"
+
       - name: Install VIPM Community Edition
         shell: pwsh
         run: |
           $installer = Join-Path $env:RUNNER_TEMP "vipm-setup.exe"
 
-          $url = "https://traffic.libsyn.com/secure/jkinc/vipm-26.3.4056-windows-setup.exe"
-
-          Write-Host "Downloading VIPM..."
-
-          Invoke-WebRequest -Uri $url -OutFile $installer
-
-          Write-Host "Installing VIPM..."
+          Invoke-WebRequest `
+            -Uri "https://traffic.libsyn.com/secure/jkinc/vipm-26.3.4056-windows-setup.exe" `
+            -OutFile $installer
 
           $process = Start-Process `
-              -FilePath $installer `
-              -ArgumentList "/exenoui /qn" `
-              -Wait `
-              -PassThru
+            -FilePath $installer `
+            -ArgumentList "/exenoui /qn" `
+            -Wait `
+            -PassThru
 
           if ($process.ExitCode -ne 0) {
-              throw "VIPM installation failed: $($process.ExitCode)"
+            throw "VIPM installation failed: $($process.ExitCode)"
           }
 
           $vipm = "C:\Program Files\JKI\VI Package Manager\support\vipm.exe"
 
-          if (!(Test-Path $vipm)) {
-              throw "VIPM executable not found: $vipm"
+          if (-not (Test-Path $vipm)) {
+            throw "VIPM CLI executable not found."
           }
-
-          Write-Host "VIPM installed successfully."
-
-      # --------------------------------------------------
-      # 8. Verify VIPM
-      # --------------------------------------------------
-      - name: Verify VIPM
-        shell: pwsh
-        env:
-          VIPM_COMMUNITY_EDITION: "1"
-        run: |
-          $vipm = "C:\Program Files\JKI\VI Package Manager\support\vipm.exe"
 
           & $vipm version
 
           if ($LASTEXITCODE -ne 0) {
-              throw "VIPM version check failed."
+            throw "VIPM CLI verification failed."
           }
 
-      - name: Initialize VIPM Desktop
+      - name: Diagnose VIPM Desktop startup
         shell: pwsh
         env:
           VIPM_COMMUNITY_EDITION: "1"
         run: |
           $desktop = "C:\Program Files\JKI\VI Package Manager\VI Package Manager.exe"
 
-          Write-Host "`n=== VIPM Desktop configuration ==="
-          Get-Content "C:\Program Files\JKI\VI Package Manager\VI Package Manager.ini"
+          Write-Host "`n=== Current runner identity ==="
+          whoami
 
-          Write-Host "`n=== Launching VIPM Desktop ==="
+          Write-Host "Is administrator:"
+          ([Security.Principal.WindowsPrincipal] `
+            [Security.Principal.WindowsIdentity]::GetCurrent()
+          ).IsInRole(
+            [Security.Principal.WindowsBuiltInRole]::Administrator
+          )
+
+          Write-Host "`n=== Launch VIPM Desktop ==="
           $process = Start-Process -FilePath $desktop -PassThru
 
-          Write-Host "Started VIPM Desktop. PID: $($process.Id)"
+          Write-Host "PID: $($process.Id)"
 
-          Start-Sleep -Seconds 45
-
-          Write-Host "`n=== VIPM processes ==="
-          Get-Process |
-            Where-Object { $_.ProcessName -match "vipm" } |
-            Select-Object ProcessName, Id, StartTime, Path
-
-          Write-Host "`n=== VIPM configuration after launch ==="
-          Get-ChildItem "C:\ProgramData\JKI\VIPM" -Force -Recurse |
-            Select-Object FullName, Length, LastWriteTime
-
-          Write-Host "`n=== User VIPM configuration ==="
-          $userConfig = Join-Path $env:APPDATA "JKI"
-          if (Test-Path $userConfig) {
-            Get-ChildItem $userConfig -Force -Recurse |
-              Select-Object FullName, Length, LastWriteTime
+          if (-not $process.WaitForExit(30000)) {
+            Write-Host "VIPM is still running after 30 seconds."
+            Stop-Process -Id $process.Id -Force
           } else {
-            Write-Host "No JKI directory under AppData\Roaming"
+            Write-Host "VIPM exited."
+            Write-Host "Exit code: $($process.ExitCode)"
           }
 
-          Write-Host "`n=== VIPM CLI build help ==="
-          & "C:\Program Files\JKI\VI Package Manager\support\vipm.exe" build --help
+          Write-Host "`n=== Recent application errors ==="
+          $since = (Get-Date).AddMinutes(-5)
 
-      # --------------------------------------------------
-      # 9. Build TSC Pop-Up package
-      # --------------------------------------------------
+          Get-WinEvent -FilterHashtable @{
+            LogName = 'Application'
+            StartTime = $since
+          } -ErrorAction SilentlyContinue |
+            Where-Object {
+              $_.ProviderName -match 'Application Error|Windows Error Reporting|.NET Runtime' -or
+              $_.Message -match 'VI Package Manager|VIPM'
+            } |
+            Select-Object -First 10 TimeCreated, ProviderName, Id, Message |
+            Format-List
 
-      - name: Build TSC Pop-Up package
+      - name: Build VIP package
         shell: pwsh
-        env:
-          VIPM_COMMUNITY_EDITION: "1"
         run: |
           $vipm = "C:\Program Files\JKI\VI Package Manager\support\vipm.exe"
           $vipb = "build/TSC Pop-Up.vipb"
 
-          if (!(Test-Path $vipb)) {
-              throw "VIPB file not found: $vipb"
+          if (-not (Test-Path $vipb)) {
+            throw "VIPB not found: $vipb"
           }
-
-          Write-Host "=========================================="
-          Write-Host "Building TSC Pop-Up"
-          Write-Host "=========================================="
-
-          Write-Host "VIPB: $vipb"
-
-          Write-Host ""
-          Write-Host "Running VIPM build without LabVIEW version selection..."
 
           & $vipm build $vipb
 
-          $buildExitCode = $LASTEXITCODE
-
-          if ($buildExitCode -ne 0) {
-              throw "VIPM package build failed with exit code $buildExitCode."
+          if ($LASTEXITCODE -ne 0) {
+            throw "VIPM build failed with exit code $LASTEXITCODE"
           }
 
-          Write-Host "Build command completed successfully."
-
-          Write-Host ""
-          Write-Host "Searching for generated VIP packages..."
-
-          $packages = Get-ChildItem `
-              -Path $env:GITHUB_WORKSPACE `
-              -Filter "*.vip" `
-              -Recurse `
-              -File
-
-          if (!$packages) {
-              throw "Build reported success, but no VIP files were found."
-          }
-
-          foreach ($package in $packages) {
-              Write-Host "Generated: $($package.FullName)"
-              Write-Host "Size: $([math]::Round($package.Length / 1MB, 2)) MB"
-          }
-
-      # --------------------------------------------------
-      # 10. Upload VIP package
-      # --------------------------------------------------
       - name: Upload VIP package
         uses: actions/upload-artifact@v4
-        if: success()
         with:
           name: tsc-pop-up-vip
-          path: '**/*.vip'
+          path: |
+            **/*.vip
           if-no-files-found: error
-          retention-days: 30
+
+      - name: Collect NI installer logs
+        if: always()
+        shell: pwsh
+        run: |
+          $paths = @(
+            "C:\ProgramData\National Instruments\NI Package Manager\Logs",
+            "C:\ProgramData\National Instruments\NI Package Manager\logs",
+            "C:\ProgramData\National Instruments\Installer"
+          )
+
+          New-Item -ItemType Directory -Force -Path "ni-installer-logs" |
+            Out-Null
+
+          foreach ($path in $paths) {
+            if (Test-Path $path) {
+              $destination = Join-Path "ni-installer-logs" (Split-Path $path -Leaf)
+              Copy-Item $path $destination -Recurse -Force
+            }
+          }
+
+      - name: Upload NI installer logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ni-installer-logs
+          path: ni-installer-logs/
+          if-no-files-found: ignore
