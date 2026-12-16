@@ -37,16 +37,49 @@ jobs:
 
           Remove-Item $installer -Force
 
+
       - name: Verify VIPM
         shell: pwsh
         run: |
-          $vipmPath = "$env:ProgramFiles\JKI\VIPM"
+          $possiblePaths = @(
+            "$env:ProgramFiles\JKI\VI Package Manager",
+            "${env:ProgramFiles(x86)}\JKI\VI Package Manager",
+            "$env:ProgramFiles\JKI\VIPM",
+            "${env:ProgramFiles(x86)}\JKI\VIPM"
+          )
 
-          if (!(Test-Path $vipmPath)) {
-            throw "VIPM directory not found"
+          $vipmExe = $null
+
+          foreach ($path in $possiblePaths) {
+            $candidate = Join-Path $path "vipm.exe"
+
+            if (Test-Path $candidate) {
+              $vipmExe = $candidate
+              break
+            }
           }
 
-          Add-Content $env:GITHUB_PATH $vipmPath
+          if (!$vipmExe) {
+            Write-Host "VIPM was not found in expected locations."
+            Write-Host "Searching Program Files..."
 
-          vipm --version
-          vipm --help
+            Get-ChildItem "$env:ProgramFiles\JKI" `
+              -Recurse -Filter vipm.exe `
+              -ErrorAction SilentlyContinue |
+              Select-Object -ExpandProperty FullName
+
+            throw "VIPM CLI executable not found"
+          }
+
+          Write-Host "VIPM found at: $vipmExe"
+
+          $vipmDirectory = Split-Path $vipmExe
+          Add-Content $env:GITHUB_PATH $vipmDirectory
+
+          & $vipmExe --version
+
+          if ($LASTEXITCODE -ne 0) {
+            throw "VIPM CLI verification failed"
+          }
+
+          & $vipmExe --help
