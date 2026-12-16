@@ -1,0 +1,135 @@
+
+name: Test R2 LabVIEW Download
+
+on:
+  workflow_dispatch:
+
+jobs:
+  test-r2:
+    name: Download LabVIEW ISO from R2
+    runs-on: windows-2022
+    timeout-minutes: 90
+
+    steps:
+      - name: Verify available disk space
+        shell: pwsh
+        run: |
+          $drive = Get-PSDrive D
+          $freeGB = [math]::Round($drive.Free / 1GB, 2)
+
+          Write-Host "Available disk space: $freeGB GB"
+
+          if ($freeGB -lt 10) {
+            throw "Insufficient disk space for the LabVIEW ISO download."
+          }
+
+      - name: Download rclone
+        shell: pwsh
+        run: |
+          $ProgressPreference = 'SilentlyContinue'
+
+          $zip = "$env:TEMP\rclone.zip"
+          $extract = "$env:TEMP\rclone"
+
+          Invoke-WebRequest `
+            -Uri "https://downloads.rclone.org/rclone-current-windows-amd64.zip" `
+            -OutFile $zip
+
+          Expand-Archive -Path $zip -DestinationPath $extract -Force
+
+          $rclone = Get-ChildItem `
+            -Path $extract `
+            -Filter "rclone.exe" `
+            -Recurse |
+            Select-Object -First 1
+
+          if (!$rclone) {
+            throw "Could not locate rclone.exe"
+          }
+
+          Add-Content $env:GITHUB_PATH $rclone.DirectoryName
+
+          & $rclone.FullName version
+
+      - name: Inspect ISO in R2
+        shell: pwsh
+        env:
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_BUCKET_NAME: ${{ secrets.R2_BUCKET_NAME }}
+        run: |
+          $env:RCLONE_CONFIG_R2_TYPE = "s3"
+          $env:RCLONE_CONFIG_R2_PROVIDER = "Cloudflare"
+          $env:RCLONE_CONFIG_R2_ACCESS_KEY_ID = $env:R2_ACCESS_KEY_ID
+          $env:RCLONE_CONFIG_R2_SECRET_ACCESS_KEY = $env:R2_SECRET_ACCESS_KEY
+          $env:RCLONE_CONFIG_R2_ENDPOINT = "https://$($env:R2_ACCOUNT_ID).r2.cloudflarestorage.com"
+          $env:RCLONE_CONFIG_R2_REGION = "auto"
+          $env:RCLONE_CONFIG_R2_NO_CHECK_BUCKET = "true"
+
+          $object = "r2:$($env:R2_BUCKET_NAME)/ni-labview-2021_21.1.6_offline.iso"
+
+          $metadata = rclone lsjson "$object"
+
+          if ($LASTEXITCODE -ne 0) {
+            throw "Unable to inspect the ISO in R2."
+          }
+
+          $file = $metadata | ConvertFrom-Json
+
+          if (!$file -or $file.Count -eq 0) {
+            throw "ISO was not found in R2."
+          }
+
+          $size = [long]$file[0].Size
+          $sizeGB = [math]::Round($size / 1GB, 2)
+
+          Write-Host "ISO found in R2."
+          Write-Host "File size: $sizeGB GB"
+
+          $drive = Get-PSDrive D
+
+          if ($drive.Free -lt ($size + 2GB)) {
+            throw "Insufficient disk space. Need approximately $sizeGB GB plus 2 GB."
+          }
+
+          "ISO_SIZE=$size" | Out-File $env:GITHUB_OUTPUT -Append
+
+      - name: Download LabVIEW ISO
+        shell: pwsh
+        env:
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_BUCKET_NAME: ${{ secrets.R2_BUCKET_NAME }}
+        run: |
+          $env:RCLONE_CONFIG_R2_TYPE = "s3"
+          $env:RCLONE_CONFIG_R2_PROVIDER = "Cloudflare"
+          $env:RCLONE_CONFIG_R2_ACCESS_KEY_ID = $env:R2_ACCESS_KEY_ID
+          $env:RCLONE_CONFIG_R2_SECRET_ACCESS_KEY = $env:R2_SECRET_ACCESS_KEY
+          $env:RCLONE_CONFIG_R2_ENDPOINT = "https://$($env:R2_ACCOUNT_ID).r2.cloudflarestorage.com"
+          $env:RCLONE_CONFIG_R2_REGION = "auto"
+          $env:RCLONE_CONFIG_R2_NO_CHECK_BUCKET = "true"
+
+          $object = "r2:$($env:R2_BUCKET_NAME)/ni-labview-2021_21.1.6_offline.iso"
+          $destination = "$env:RUNNER_TEMP\ni-labview-2021_21.1.6_offline.iso"
+
+          rclone copyto "$object" "$destination" `
+            --progress `
+            --stats 15s `
+            --transfers 1 `
+            --retries 3
+
+          if ($LASTEXITCODE -ne 0) {
+            throw "R2 download failed."
+          }
+
+          if (!(Test-Path $destination)) {
+            throw "Downloaded ISO was not found."
+          }
+
+          $actualSize = (Get-Item $destination).Length
+          Write-Host "Downloaded size: $([math]::Round($actualSize / 1GB, 2)) GB"
+
+          Get-FileHash $destination -Algorithm SHA256
+          Write-Host "R2 download test successful."
