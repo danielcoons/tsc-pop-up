@@ -20,10 +20,6 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      # ------------------------------------------
-      # Download LabVIEW installer
-      # ------------------------------------------
-
       - name: Install rclone
         shell: pwsh
         run: |
@@ -59,7 +55,6 @@ jobs:
           }
 
           $hash = (Get-FileHash $isoPath -Algorithm SHA256).Hash
-
           Write-Host "Downloaded ISO SHA256: $hash"
 
           $expectedHash = "B49C9C2B162F5C760256044017FD84DF94E40A63516A4DFEE5F50388D476BC75"
@@ -68,12 +63,7 @@ jobs:
             throw "ISO SHA256 verification failed."
           }
 
-          "LABVIEW_ISO_PATH=$isoPath" |
-            Out-File -FilePath $env:GITHUB_ENV -Append
-
-      # ------------------------------------------
-      # Install LabVIEW 2021
-      # ------------------------------------------
+          "LABVIEW_ISO_PATH=$isoPath" | Out-File -FilePath $env:GITHUB_ENV -Append
 
       - name: Install LabVIEW 2021
         shell: pwsh
@@ -90,10 +80,10 @@ jobs:
             }
 
             $arguments = @(
-              "--quiet"
-              "--accept-eulas"
-              "--prevent-reboot"
-              "--prevent-activation"
+              "--quiet",
+              "--accept-eulas",
+              "--prevent-reboot",
+              "--prevent-activation",
               "--hide-completion"
             )
 
@@ -118,9 +108,7 @@ jobs:
               Write-Host "Installation elapsed: $($watch.Elapsed)"
 
               Get-Process |
-                Where-Object {
-                  $_.ProcessName -match "nipkg|ni|install"
-                } |
+                Where-Object { $_.ProcessName -match "nipkg|ni|install" } |
                 Select-Object ProcessName, Id
             }
 
@@ -128,6 +116,10 @@ jobs:
 
             if ($process.ExitCode -notin @(0, -125071)) {
               throw "LabVIEW installation failed with exit code $($process.ExitCode)"
+            }
+
+            if ($process.ExitCode -eq -125071) {
+              Write-Warning "NI installer reports that a reboot is required."
             }
           }
           finally {
@@ -152,38 +144,107 @@ jobs:
           Write-Host "`n=== LabVIEW registry ==="
           reg.exe query "HKLM\SOFTWARE\National Instruments\LabVIEW\21.0"
 
-      # ------------------------------------------
-      # Configure LabVIEW VI Server
-      # ------------------------------------------
+      # First launch: allow LabVIEW to create its own INI file.
+      - name: First LabVIEW launch and INI initialization
+        shell: pwsh
+        run: |
+          $lvDir = "C:\Program Files\National Instruments\LabVIEW 2021"
+          $lv = Join-Path $lvDir "LabVIEW.exe"
+          $ini = Join-Path $lvDir "LabVIEW.ini"
+
+          if (Test-Path $ini) {
+            Write-Host "LabVIEW.ini already exists."
+            Get-Item $ini | Format-List FullName, Length, LastWriteTime
+          }
+          else {
+            Write-Host "LabVIEW.ini does not exist yet."
+            Write-Host "Launching LabVIEW for first-run initialization..."
+
+            $process = Start-Process -FilePath $lv -PassThru
+            Write-Host "LabVIEW PID: $($process.Id)"
+
+            $created = $false
+
+            for ($i = 1; $i -le 36; $i++) {
+              Start-Sleep -Seconds 5
+
+              if (Test-Path $ini) {
+                $created = $true
+                Write-Host "LabVIEW.ini created."
+                break
+              }
+
+              $process.Refresh()
+
+              if ($process.HasExited) {
+                Write-Warning "LabVIEW exited during first launch. Exit code: $($process.ExitCode)"
+                break
+              }
+
+              if ($i % 6 -eq 0) {
+                Write-Host "Waiting for LabVIEW initialization... $($i * 5) seconds"
+              }
+            }
+
+            if (-not $created) {
+              Write-Host "`n=== LabVIEW process ==="
+
+              Get-CimInstance Win32_Process |
+                Where-Object { $_.Name -match "LabVIEW" } |
+                Select-Object ProcessId, Name, ExecutablePath, CommandLine
+
+              Write-Host "`n=== Recent application errors ==="
+
+              Get-WinEvent -FilterHashtable @{
+                LogName = "Application"
+                StartTime = (Get-Date).AddMinutes(-15)
+              } -ErrorAction SilentlyContinue |
+                Where-Object { $_.Message -match "LabVIEW" } |
+                Select-Object TimeCreated, Id, ProviderName, Message |
+                Format-List
+
+              throw "LabVIEW did not create LabVIEW.ini during first launch."
+            }
+          }
+
+          Write-Host "`n=== Generated LabVIEW.ini ==="
+          Get-Item $ini | Format-List FullName, Length, LastWriteTime
+          Get-Content $ini
+
+          Write-Host "`n=== LabVIEW processes ==="
+
+          Get-CimInstance Win32_Process |
+            Where-Object { $_.Name -match "LabVIEW" } |
+            Select-Object ProcessId, Name, ExecutablePath
+
+          # Close the first instance so the updated configuration
+          # will be read on the next launch.
+          Get-Process LabVIEW -ErrorAction SilentlyContinue |
+            Stop-Process -Force
+
+          Start-Sleep -Seconds 5
 
       - name: Enable LabVIEW VI Server
         shell: pwsh
         run: |
-          $lvDir = "C:\Program Files\National Instruments\LabVIEW 2021"
-          $ini = Join-Path $lvDir "LabVIEW.ini"
-          $exe = Join-Path $lvDir "LabVIEW.exe"
-
-          if (-not (Test-Path $exe)) {
-            throw "LabVIEW.exe not found: $exe"
-          }
-
-          Write-Host "Configuring LabVIEW VI Server..."
+          $ini = "C:\Program Files\National Instruments\LabVIEW 2021\LabVIEW.ini"
 
           if (-not (Test-Path $ini)) {
-            Write-Host "LabVIEW.ini does not exist. Creating it."
-            New-Item -Path $ini -ItemType File -Force | Out-Null
+            throw "LabVIEW.ini is missing. Refusing to create an empty configuration file."
           }
+
+          Copy-Item $ini "$ini.before-ci" -Force
+
+          $content = Get-Content $ini -Raw
 
           $settings = [ordered]@{
             "server.tcp.enabled" = "TRUE"
             "server.tcp.port" = "3363"
-            "server.tcp.access" = '"localhost","127.0.0.1"'
+            "server.tcp.access" = '"+localhost"'
             "server.vi.callsEnabled" = "TRUE"
             "server.vi.propertiesEnabled" = "TRUE"
             "server.app.propertiesEnabled" = "TRUE"
           }
-
-          $content = Get-Content $ini -Raw
 
           foreach ($key in $settings.Keys) {
             $value = $settings[$key]
@@ -199,19 +260,16 @@ jobs:
                   $replacement
                 }
               )
-            } else {
+            }
+            else {
               $content += "`r`n$replacement"
             }
           }
 
           Set-Content -Path $ini -Value $content -Encoding ASCII
 
-          Write-Host "`n=== LabVIEW.ini ==="
+          Write-Host "=== Updated LabVIEW.ini ==="
           Get-Content $ini
-
-      # ------------------------------------------
-      # Install VIPM
-      # ------------------------------------------
 
       - name: Install VIPM Community Edition
         shell: pwsh
@@ -244,10 +302,6 @@ jobs:
             throw "VIPM CLI verification failed."
           }
 
-      # ------------------------------------------
-      # Initialize VIPM Desktop
-      # ------------------------------------------
-
       - name: Initialize VIPM Desktop
         shell: pwsh
         env:
@@ -267,15 +321,12 @@ jobs:
             Write-Host "`n=== Initialization check $i of 6 ==="
 
             Get-Process |
-              Where-Object {
-                $_.ProcessName -match "vipm"
-              } |
+              Where-Object { $_.ProcessName -match "vipm" } |
               Select-Object ProcessName, Id, StartTime
 
             Write-Host "`n=== VIPM ProgramData ==="
 
-            Get-ChildItem "C:\ProgramData\JKI\VIPM" `
-              -Force -Recurse -ErrorAction SilentlyContinue |
+            Get-ChildItem "C:\ProgramData\JKI\VIPM" -Force -Recurse -ErrorAction SilentlyContinue |
               Select-Object FullName, Length, LastWriteTime
           }
 
@@ -296,21 +347,15 @@ jobs:
           Write-Host "`n=== VIPM process state ==="
 
           Get-Process |
-            Where-Object {
-              $_.ProcessName -match "vipm"
-            } |
+            Where-Object { $_.ProcessName -match "vipm" } |
             Select-Object ProcessName, Id, StartTime, Path
-
-      # ------------------------------------------
-      # Start LabVIEW and verify VI Server
-      # ------------------------------------------
 
       - name: Verify LabVIEW VI Server
         shell: pwsh
         run: |
           $lv = "C:\Program Files\National Instruments\LabVIEW 2021\LabVIEW.exe"
 
-          Write-Host "Launching LabVIEW..."
+          Write-Host "Launching LabVIEW with VI Server configuration..."
 
           $process = Start-Process -FilePath $lv -PassThru
 
@@ -320,6 +365,13 @@ jobs:
 
           for ($i = 1; $i -le 36; $i++) {
             Start-Sleep -Seconds 5
+
+            $process.Refresh()
+
+            if ($process.HasExited) {
+              Write-Warning "LabVIEW exited. Exit code: $($process.ExitCode)"
+              break
+            }
 
             $listener = Get-NetTCPConnection `
               -LocalPort 3363 `
@@ -345,19 +397,33 @@ jobs:
           if (-not $connected) {
             Write-Host "`n=== LabVIEW process ==="
 
+            Get-CimInstance Win32_Process |
+              Where-Object { $_.Name -match "LabVIEW" } |
+              Select-Object ProcessId, Name, ExecutablePath, CommandLine
+
+            Write-Host "`n=== LabVIEW process details ==="
+
             Get-Process LabVIEW -ErrorAction SilentlyContinue |
-              Select-Object Id, StartTime, Responding
+              Select-Object Id, StartTime, Responding, Path
 
             Write-Host "`n=== Port 3363 status ==="
-
             netstat -ano | Select-String "3363"
+
+            Write-Host "`n=== LabVIEW.ini ==="
+            Get-Content "C:\Program Files\National Instruments\LabVIEW 2021\LabVIEW.ini"
+
+            Write-Host "`n=== Recent application errors ==="
+
+            Get-WinEvent -FilterHashtable @{
+              LogName = "Application"
+              StartTime = (Get-Date).AddMinutes(-15)
+            } -ErrorAction SilentlyContinue |
+              Where-Object { $_.Message -match "LabVIEW" } |
+              Select-Object TimeCreated, Id, ProviderName, Message |
+              Format-List
 
             throw "LabVIEW VI Server did not start listening on port 3363."
           }
-
-      # ------------------------------------------
-      # Build VIP
-      # ------------------------------------------
 
       - name: Build VIP package
         shell: pwsh
@@ -381,10 +447,6 @@ jobs:
 
           Write-Host "VIPM build completed successfully."
 
-      # ------------------------------------------
-      # Upload package artifact
-      # ------------------------------------------
-
       - name: Upload VIP package
         uses: actions/upload-artifact@v4
         with:
@@ -392,10 +454,6 @@ jobs:
           path: |
             **/*.vip
           if-no-files-found: error
-
-      # ------------------------------------------
-      # Collect NI installer logs
-      # ------------------------------------------
 
       - name: Collect NI installer logs
         if: always()
@@ -407,13 +465,11 @@ jobs:
             "C:\ProgramData\National Instruments\Installer"
           )
 
-          New-Item -ItemType Directory -Force -Path "ni-installer-logs" |
-            Out-Null
+          New-Item -ItemType Directory -Force -Path "ni-installer-logs" | Out-Null
 
           foreach ($path in $paths) {
             if (Test-Path $path) {
               $destination = Join-Path "ni-installer-logs" (Split-Path $path -Leaf)
-
               Copy-Item $path $destination -Recurse -Force
             }
           }
