@@ -231,3 +231,24 @@ jobs:
           Write-Host "Product version: $($file.VersionInfo.ProductVersion)"
           Write-Host ""
           Write-Host "LabVIEW 2021 installation completed successfully."
+
+      - name: Activate LabVIEW
+        shell: pwsh
+        env:
+          NI_LABVIEW_SERIAL: ${{ secrets.NI_LABVIEW_SERIAL }}
+        run: |
+          $licenseManager = "C:\Program Files (x86)\National Instruments\Shared\License Manager\NILicensingCmd.exe"
+
+          if (!(Test-Path $licenseManager)) {
+              throw "NI License Manager command-line utility not found."
+          }
+
+          if ([string]::IsNullOrWhiteSpace($env:NI_LABVIEW_SERIAL)) {
+              throw "NI_LABVIEW_SERIAL secret is missing."
+          }
+
+          Write-Host "Attempting LabVIEW activation..."
+
+          & $licenseManager /silent /activateall /serialnumber $env:NI_LABVIEW_SERIAL
+
+          Write-Host "Activation command completed. Exit code: $LASTEXITCODE"
