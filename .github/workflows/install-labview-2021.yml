@@ -309,38 +309,32 @@ jobs:
           if ($LASTEXITCODE -ne 0) {
               throw "VIPM version check failed."
           }
-          
-      - name: Diagnose LabVIEW target discovery
+
+      - name: Inspect VIPM target configuration
         shell: pwsh
-        env:
-          VIPM_COMMUNITY_EDITION: "1"
         run: |
-          $vipm = "C:\Program Files\JKI\VI Package Manager\support\vipm.exe"
-      
-          Write-Host "`n=== LabVIEW registry: 64-bit view ==="
-          reg.exe query "HKLM\SOFTWARE\National Instruments\LabVIEW\21.0" /s
-      
-          Write-Host "`n=== LabVIEW registry: 32-bit view ==="
-          reg.exe query "HKLM\SOFTWARE\WOW6432Node\National Instruments\LabVIEW\21.0" /s
-      
-          Write-Host "`n=== LabVIEW installation directories ==="
-          Get-ChildItem "C:\Program Files\National Instruments" -Directory |
-            Select-Object FullName
-      
-          Write-Host "`n=== LabVIEW executable ==="
-          $lv = "C:\Program Files\National Instruments\LabVIEW 2021\LabVIEW.exe"
-          if (Test-Path $lv) {
-            Get-Item $lv | Select-Object FullName, Length
-            (Get-Item $lv).VersionInfo | Format-List FileVersion, ProductVersion
+          $vipmData = "C:\ProgramData\JKI\VIPM"
+          $settings = Join-Path $vipmData "Settings.ini"
+
+          Write-Host "`n=== VIPM ProgramData files ==="
+          if (Test-Path $vipmData) {
+            Get-ChildItem $vipmData -Force |
+              Select-Object Name, Length, LastWriteTime
           } else {
-            Write-Host "LabVIEW.exe not found"
+            Write-Host "VIPM ProgramData directory not found"
           }
-      
-          Write-Host "`n=== VIPM top-level help ==="
-          & $vipm help
-      
-          Write-Host "`n=== VIPM targets command help (if supported) ==="
-          & $vipm targets --help
+
+          Write-Host "`n=== VIPM Settings.ini ==="
+          if (Test-Path $settings) {
+            Get-Content $settings
+          } else {
+            Write-Host "Settings.ini not found at $settings"
+          }
+
+          Write-Host "`n=== VIPM-related registry keys ==="
+          reg.exe query "HKCU\Software\JKI" /s
+          reg.exe query "HKLM\SOFTWARE\JKI" /s
+          reg.exe query "HKLM\SOFTWARE\WOW6432Node\JKI" /s
 
       # --------------------------------------------------
       # 9. Build TSC Pop-Up package
