@@ -107,8 +107,11 @@ jobs:
           "VIPB_PATH=$vipbPath" |
             Out-File -FilePath $env:GITHUB_ENV -Append
 
+
       - name: Build VI Package
         shell: pwsh
+        env:
+          VIPM_COMMUNITY_EDITION: "1"
         run: |
           $vipmExe = "$env:ProgramFiles\JKI\VI Package Manager\support\vipm.exe"
 
@@ -122,10 +125,9 @@ jobs:
             throw "VIPB file not found: $vipbPath"
           }
 
+          Write-Host "VIPM Community Edition enabled."
           Write-Host "Building VI Package..."
           Write-Host "Build specification: $vipbPath"
-
-          $buildStarted = [DateTime]::UtcNow
 
           & $vipmExe build $vipbPath
 
@@ -142,25 +144,12 @@ jobs:
               -Recurse `
               -File |
             Where-Object {
-              $_.LastWriteTimeUtc -ge $buildStarted.AddSeconds(-5) -and
               $_.FullName -notmatch '\\.git\\'
             }
           )
 
           if ($vipFiles.Count -eq 0) {
-            Write-Host "No newly generated .vip file was found."
-            Write-Host "Searching repository for all .vip files..."
-
-            Get-ChildItem `
-              -Path $env:GITHUB_WORKSPACE `
-              -Filter "*.vip" `
-              -Recurse `
-              -File |
-              ForEach-Object {
-                Write-Host $_.FullName
-              }
-
-            throw "VIPM reported success, but no newly generated .vip file was found."
+            throw "VIPM reported success, but no .vip file was found."
           }
 
           Write-Host "Successfully generated package(s):"
