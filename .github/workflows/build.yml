@@ -24,6 +24,9 @@ jobs:
         shell: pwsh
         run: |
           choco install rclone -y --no-progress
+          if ($LASTEXITCODE -ne 0) {
+            throw "rclone installation failed."
+          }
           rclone version
 
       - name: Download LabVIEW ISO from Cloudflare R2
@@ -43,6 +46,8 @@ jobs:
 
           $isoName = "ni-labview-2021_21.1.6_offline.iso"
           $isoPath = Join-Path $env:RUNNER_TEMP $isoName
+
+          Write-Host "Downloading $isoName from R2..."
 
           rclone copyto "r2:$($env:R2_BUCKET_NAME)/$isoName" $isoPath
 
@@ -88,7 +93,6 @@ jobs:
             )
 
             Write-Host "Starting LabVIEW installer..."
-
             $process = Start-Process `
               -FilePath $installer `
               -ArgumentList $arguments `
@@ -144,81 +148,119 @@ jobs:
           Write-Host "`n=== LabVIEW registry ==="
           reg.exe query "HKLM\SOFTWARE\National Instruments\LabVIEW\21.0"
 
-      # First launch: allow LabVIEW to create its own INI file.
-      - name: First LabVIEW launch and INI initialization
+      - name: Diagnose LabVIEW first launch
         shell: pwsh
         run: |
           $lvDir = "C:\Program Files\National Instruments\LabVIEW 2021"
           $lv = Join-Path $lvDir "LabVIEW.exe"
           $ini = Join-Path $lvDir "LabVIEW.ini"
 
+          Write-Host "=== LabVIEW executable ==="
+          Get-Item $lv | Format-List FullName, Length, LastWriteTime
+
+          (Get-Item $lv).VersionInfo |
+            Format-List FileVersion, ProductVersion
+
+          Write-Host "`n=== Current user ==="
+          whoami
+          whoami /groups
+
+          Write-Host "`n=== Existing INI status ==="
+
           if (Test-Path $ini) {
-            Write-Host "LabVIEW.ini already exists."
             Get-Item $ini | Format-List FullName, Length, LastWriteTime
+            Get-Content $ini
           }
           else {
-            Write-Host "LabVIEW.ini does not exist yet."
-            Write-Host "Launching LabVIEW for first-run initialization..."
+            Write-Host "LabVIEW.ini does not exist before first launch."
+          }
 
-            $process = Start-Process -FilePath $lv -PassThru
-            Write-Host "LabVIEW PID: $($process.Id)"
+          Write-Host "`n=== Launching LabVIEW ==="
 
-            $created = $false
+          $process = Start-Process -FilePath $lv -PassThru
+          $labviewPid = $process.Id
 
-            for ($i = 1; $i -le 36; $i++) {
-              Start-Sleep -Seconds 5
+          Write-Host "Initial PID: $labviewPid"
 
-              if (Test-Path $ini) {
-                $created = $true
-                Write-Host "LabVIEW.ini created."
-                break
-              }
+          $watch = [Diagnostics.Stopwatch]::StartNew()
+          $created = Test-Path $ini
 
-              $process.Refresh()
+          for ($i = 1; $i -le 24; $i++) {
+            Start-Sleep -Seconds 5
+            $process.Refresh()
 
-              if ($process.HasExited) {
-                Write-Warning "LabVIEW exited during first launch. Exit code: $($process.ExitCode)"
-                break
-              }
-
-              if ($i % 6 -eq 0) {
-                Write-Host "Waiting for LabVIEW initialization... $($i * 5) seconds"
-              }
+            if (Test-Path $ini) {
+              $created = $true
+              Write-Host "LabVIEW.ini appeared after $($watch.Elapsed)."
+              break
             }
 
-            if (-not $created) {
-              Write-Host "`n=== LabVIEW process ==="
+            if ($process.HasExited) {
+              Write-Host "LabVIEW exited after $($watch.Elapsed)."
+              Write-Host "Exit code: $($process.ExitCode)"
+              break
+            }
 
-              Get-CimInstance Win32_Process |
-                Where-Object { $_.Name -match "LabVIEW" } |
-                Select-Object ProcessId, Name, ExecutablePath, CommandLine
-
-              Write-Host "`n=== Recent application errors ==="
-
-              Get-WinEvent -FilterHashtable @{
-                LogName = "Application"
-                StartTime = (Get-Date).AddMinutes(-15)
-              } -ErrorAction SilentlyContinue |
-                Where-Object { $_.Message -match "LabVIEW" } |
-                Select-Object TimeCreated, Id, ProviderName, Message |
-                Format-List
-
-              throw "LabVIEW did not create LabVIEW.ini during first launch."
+            if ($i % 6 -eq 0) {
+              Write-Host "Still waiting: $($watch.Elapsed)"
             }
           }
 
-          Write-Host "`n=== Generated LabVIEW.ini ==="
-          Get-Item $ini | Format-List FullName, Length, LastWriteTime
-          Get-Content $ini
+          Write-Host "`n=== LabVIEW.ini status ==="
+
+          if (Test-Path $ini) {
+            Get-Item $ini | Format-List FullName, Length, LastWriteTime
+            Get-Content $ini
+          }
+          else {
+            Write-Host "LabVIEW.ini was NOT created."
+          }
 
           Write-Host "`n=== LabVIEW processes ==="
 
           Get-CimInstance Win32_Process |
             Where-Object { $_.Name -match "LabVIEW" } |
-            Select-Object ProcessId, Name, ExecutablePath
+            Select-Object ProcessId, Name, ExecutablePath, CommandLine |
+            Format-List
 
-          # Close the first instance so the updated configuration
-          # will be read on the next launch.
+          Write-Host "`n=== Application crash and startup events ==="
+
+          Get-WinEvent -FilterHashtable @{
+            LogName = "Application"
+            StartTime = (Get-Date).AddHours(-2)
+          } -ErrorAction SilentlyContinue |
+            Where-Object {
+              $_.Id -in @(1000, 1001, 1026, 33, 11707) -or
+              $_.ProviderName -match "Application Error|Windows Error Reporting|SideBySide"
+            } |
+            Select-Object TimeCreated, Id, ProviderName, Message |
+            Format-List
+
+          Write-Host "`n=== NI installation logs ==="
+
+          $niLog = "C:\ProgramData\National Instruments\Installation Logs"
+
+          if (Test-Path $niLog) {
+            Get-ChildItem $niLog -Recurse -File |
+              Sort-Object LastWriteTime -Descending |
+              Select-Object -First 30 FullName, Length, LastWriteTime
+          }
+          else {
+            Write-Warning "NI Installation Logs directory not found."
+          }
+
+          Write-Host "`n=== LabVIEW temporary files ==="
+
+          Get-ChildItem $lvDir -Force -Filter "ini*.TMP" -ErrorAction SilentlyContinue |
+            Select-Object FullName, Length, LastWriteTime
+
+          if (-not $created) {
+            throw "LabVIEW first launch did not create LabVIEW.ini."
+          }
+
+          Write-Host "`nFirst-launch INI initialization completed."
+
+          # Stop LabVIEW so the next launch reads the configured INI.
           Get-Process LabVIEW -ErrorAction SilentlyContinue |
             Stop-Process -Force
 
@@ -312,7 +354,6 @@ jobs:
           Write-Host "Launching VIPM Desktop..."
 
           $process = Start-Process -FilePath $desktop -PassThru
-
           Write-Host "Initial PID: $($process.Id)"
 
           for ($i = 1; $i -le 6; $i++) {
@@ -358,14 +399,12 @@ jobs:
           Write-Host "Launching LabVIEW with VI Server configuration..."
 
           $process = Start-Process -FilePath $lv -PassThru
-
           Write-Host "LabVIEW PID: $($process.Id)"
 
           $connected = $false
 
           for ($i = 1; $i -le 36; $i++) {
             Start-Sleep -Seconds 5
-
             $process.Refresh()
 
             if ($process.HasExited) {
@@ -399,9 +438,8 @@ jobs:
 
             Get-CimInstance Win32_Process |
               Where-Object { $_.Name -match "LabVIEW" } |
-              Select-Object ProcessId, Name, ExecutablePath, CommandLine
-
-            Write-Host "`n=== LabVIEW process details ==="
+              Select-Object ProcessId, Name, ExecutablePath, CommandLine |
+              Format-List
 
             Get-Process LabVIEW -ErrorAction SilentlyContinue |
               Select-Object Id, StartTime, Responding, Path
@@ -460,6 +498,7 @@ jobs:
         shell: pwsh
         run: |
           $paths = @(
+            "C:\ProgramData\National Instruments\Installation Logs",
             "C:\ProgramData\National Instruments\NI Package Manager\Logs",
             "C:\ProgramData\National Instruments\NI Package Manager\logs",
             "C:\ProgramData\National Instruments\Installer"
@@ -473,6 +512,11 @@ jobs:
               Copy-Item $path $destination -Recurse -Force
             }
           }
+
+          Write-Host "`n=== Collected installer log files ==="
+
+          Get-ChildItem "ni-installer-logs" -Recurse -File |
+            Select-Object FullName, Length, LastWriteTime
 
       - name: Upload NI installer logs
         if: always()
