@@ -310,31 +310,33 @@ jobs:
               throw "VIPM version check failed."
           }
 
-      - name: Inspect VIPM target configuration
+      - name: Inspect VIPM Desktop installation
         shell: pwsh
         run: |
-          $vipmData = "C:\ProgramData\JKI\VIPM"
-          $settings = Join-Path $vipmData "Settings.ini"
+          $vipmDir = "C:\Program Files\JKI\VI Package Manager"
+          $desktop = Join-Path $vipmDir "VI Package Manager.exe"
 
-          Write-Host "`n=== VIPM ProgramData files ==="
-          if (Test-Path $vipmData) {
-            Get-ChildItem $vipmData -Force |
-              Select-Object Name, Length, LastWriteTime
+          Write-Host "`n=== VIPM installation files ==="
+          Get-ChildItem $vipmDir -Force -Recurse -Depth 2 |
+            Select-Object FullName, Length
+
+          Write-Host "`n=== VIPM Desktop executable ==="
+          if (Test-Path $desktop) {
+            Get-Item $desktop | Select-Object FullName, Length
+            (Get-Item $desktop).VersionInfo |
+              Format-List FileVersion, ProductVersion
           } else {
-            Write-Host "VIPM ProgramData directory not found"
+            Write-Host "VIPM Desktop executable not found"
           }
 
-          Write-Host "`n=== VIPM Settings.ini ==="
-          if (Test-Path $settings) {
-            Get-Content $settings
-          } else {
-            Write-Host "Settings.ini not found at $settings"
-          }
+          Write-Host "`n=== VIPM ProgramData contents ==="
+          Get-ChildItem "C:\ProgramData\JKI\VIPM" -Force -Recurse |
+            Select-Object FullName, Length
 
-          Write-Host "`n=== VIPM-related registry keys ==="
-          reg.exe query "HKCU\Software\JKI" /s
-          reg.exe query "HKLM\SOFTWARE\JKI" /s
-          reg.exe query "HKLM\SOFTWARE\WOW6432Node\JKI" /s
+          Write-Host "`n=== VIPM-related processes ==="
+          Get-Process |
+            Where-Object { $_.ProcessName -match "vipm|labview" } |
+            Select-Object ProcessName, Id, Path
 
       # --------------------------------------------------
       # 9. Build TSC Pop-Up package
