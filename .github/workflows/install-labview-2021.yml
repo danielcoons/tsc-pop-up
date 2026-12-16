@@ -310,6 +310,56 @@ jobs:
               throw "VIPM version check failed."
           }
 
+      - name: Diagnose VIPM LabVIEW detection
+        shell: pwsh
+        env:
+          VIPM_COMMUNITY_EDITION: "1"
+        run: |
+          Write-Host "=== LabVIEW installation ==="
+
+          $labview = "C:\Program Files\National Instruments\LabVIEW 2021\LabVIEW.exe"
+
+          Get-Item $labview | Select-Object FullName
+
+          Write-Host ""
+          Write-Host "=== LabVIEW registry entries ==="
+
+          $registryPaths = @(
+              "HKLM:\SOFTWARE\National Instruments\LabVIEW",
+              "HKLM:\SOFTWARE\WOW6432Node\National Instruments\LabVIEW"
+          )
+
+          foreach ($path in $registryPaths) {
+              Write-Host "Checking $path"
+
+              if (Test-Path $path) {
+                  Get-ChildItem $path -Recurse |
+                      Select-Object Name, PSPath
+              }
+              else {
+                  Write-Host "Not found."
+              }
+          }
+
+          Write-Host ""
+          Write-Host "=== VIPM version ==="
+
+          $vipm = "C:\Program Files\JKI\VI Package Manager\support\vipm.exe"
+
+          & $vipm version
+
+          Write-Host ""
+          Write-Host "=== VIPM configuration ==="
+
+          $settings = "C:\ProgramData\JKI\VIPM\Settings.ini"
+
+          if (Test-Path $settings) {
+              Get-Content $settings
+          }
+          else {
+              Write-Host "VIPM Settings.ini not found."
+          }
+
       # --------------------------------------------------
       # 9. Build TSC Pop-Up package
       # --------------------------------------------------
