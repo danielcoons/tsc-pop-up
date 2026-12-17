@@ -425,7 +425,39 @@ jobs:
           else {
               Write-Host "No relevant application errors or warnings found."
           }
+          Write-Host "`n=========================================="
+          Write-Host "Capturing LabVIEW Desktop"
+          Write-Host "=========================================="
 
+          Add-Type -AssemblyName System.Windows.Forms
+          Add-Type -AssemblyName System.Drawing
+
+          $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+
+          $bitmap = New-Object System.Drawing.Bitmap(
+              $bounds.Width,
+              $bounds.Height
+          )
+
+          $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
+
+          $graphics.CopyFromScreen(
+              $bounds.Location,
+              [System.Drawing.Point]::Empty,
+              $bounds.Size
+          )
+
+          $screenshotPath = Join-Path $env:GITHUB_WORKSPACE "labview-desktop.png"
+
+          $bitmap.Save(
+              $screenshotPath,
+              [System.Drawing.Imaging.ImageFormat]::Png
+          )
+
+          $graphics.Dispose()
+          $bitmap.Dispose()
+
+          Write-Host "Desktop screenshot saved to: $screenshotPath"
           if (!$listenerFound) {
               Write-Host "`nVI Server did not open port $port."
               Write-Host "LabVIEW remains running for diagnostic inspection."
