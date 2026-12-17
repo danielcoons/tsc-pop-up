@@ -308,6 +308,39 @@ jobs:
 
           Write-Host "VI Server INI configuration verified."
 
+      - name: Inspect NI License Manager
+        shell: pwsh
+        run: |
+          $licenseDir = "C:\Program Files (x86)\National Instruments\Shared\License Manager"
+          $licenseCmd = Join-Path $licenseDir "NILicensingCmd.exe"
+
+          Write-Host "=========================================="
+          Write-Host "NI License Manager Inspection"
+          Write-Host "=========================================="
+
+          if (Test-Path $licenseCmd) {
+              Write-Host "Found: $licenseCmd"
+
+              Get-Item $licenseCmd |
+                  Select-Object FullName,
+                      @{Name="Version";Expression={$_.VersionInfo.FileVersion}} |
+                  Format-List
+
+              Write-Host "`nLicense Manager command-line help:"
+              & $licenseCmd /help 2>&1
+          }
+          else {
+              Write-Host "NILicensingCmd.exe was not found."
+              Write-Host "`nSearching for licensing utilities..."
+
+              Get-ChildItem `
+                  "C:\Program Files (x86)\National Instruments" `
+                  -Filter "*Licensing*.exe" `
+                  -Recurse `
+                  -ErrorAction SilentlyContinue |
+                  Select-Object FullName
+          }
+
       # ------------------------------------------------------------
       # Start LabVIEW and verify VI Server
       # ------------------------------------------------------------
