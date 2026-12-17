@@ -466,6 +466,15 @@ jobs:
 
           Write-Host "`nVI Server startup check completed successfully."
 
+      - name: Upload LabVIEW desktop screenshot
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: labview-desktop-screenshot
+          path: labview-desktop.png
+          if-no-files-found: warn
+          retention-days: 7
+
       # ------------------------------------------------------------
       # Install VIPM
       # ------------------------------------------------------------
