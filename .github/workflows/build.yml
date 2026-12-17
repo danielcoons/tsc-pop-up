@@ -312,73 +312,127 @@ jobs:
       # Start LabVIEW and verify VI Server
       # ------------------------------------------------------------
 
-      - name: Start LabVIEW and verify VI Server
+      - name: Start LabVIEW and diagnose VI Server
         shell: pwsh
-        timeout-minutes: 5
+        env:
+          LABVIEW_PATH: C:\Program Files\National Instruments\LabVIEW 2021
         run: |
-          $ErrorActionPreference = "Stop"
+          $ErrorActionPreference = "Continue"
 
-          Write-Host "Starting LabVIEW..."
-          Write-Host "Executable: $env:LABVIEW_EXE"
-
-          $lv = Start-Process `
-            -FilePath $env:LABVIEW_EXE `
-            -PassThru
-
-          Write-Host "LabVIEW PID: $($lv.Id)"
-
+          $lv = Join-Path $env:LABVIEW_PATH "LabVIEW.exe"
+          $ini = Join-Path $env:LABVIEW_PATH "LabVIEW.ini"
           $port = 3363
-          $timeout = 180
-          $connected = $false
 
-          for ($i = 0; $i -lt $timeout; $i += 5) {
-            $lv.Refresh()
+          Write-Host "=========================================="
+          Write-Host "Starting LabVIEW"
+          Write-Host "=========================================="
+          Write-Host "Executable: $lv"
 
-            if ($lv.HasExited) {
-              throw "LabVIEW exited before VI Server became available."
-            }
-
-            $listener = Get-NetTCPConnection `
-              -State Listen `
-              -LocalPort $port `
-              -ErrorAction SilentlyContinue
-
-            if ($listener) {
-              $connected = $true
-
-              Write-Host "VI Server listener found:"
-              $listener |
-                Select-Object LocalAddress, LocalPort, OwningProcess |
-                Format-Table -AutoSize
-
-              break
-            }
-
-            if (($i % 30) -eq 0) {
-              Write-Host "Waiting for VI Server on TCP port $port..."
-            }
-
-            Start-Sleep -Seconds 5
+          if (!(Test-Path $lv)) {
+              throw "LabVIEW.exe was not found."
           }
 
-          if (-not $connected) {
-            Write-Host "LabVIEW process information:"
-            Get-Process LabVIEW -ErrorAction SilentlyContinue |
-              Select-Object Id, ProcessName, StartTime |
-              Format-Table -AutoSize
-
-            Write-Host "Listening TCP ports:"
-            Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue |
-              Select-Object LocalAddress, LocalPort, OwningProcess |
-              Format-Table -AutoSize
-
-            Write-Host "LabVIEW.ini:"
-            Get-Content (Join-Path $env:LABVIEW_PATH "LabVIEW.ini")
-
-            throw "LabVIEW VI Server did not listen on TCP port $port within $timeout seconds."
+          if (!(Test-Path $ini)) {
+              throw "LabVIEW.ini was not found."
           }
 
-          Write-Host "VI Server is listening on TCP port $port."
+          Write-Host "`nLabVIEW.ini before launch:"
+          Get-Content $ini
+
+          # Start LabVIEW normally. Do not use -pref.
+          $lvProcess = Start-Process -FilePath $lv -PassThru
+
+          Write-Host "`nLabVIEW PID: $($lvProcess.Id)"
+          Write-Host "Waiting up to 180 seconds for VI Server on TCP port $port..."
+
+          $listenerFound = $false
+
+          for ($i = 0; $i -lt 36; $i++) {
+              Start-Sleep -Seconds 5
+
+              $listener = Get-NetTCPConnection `
+                  -State Listen `
+                  -LocalPort $port `
+                  -ErrorAction SilentlyContinue
+
+              if ($listener) {
+                  $listenerFound = $true
+                  Write-Host "VI Server is listening on port $port."
+                  $listener | Format-Table -AutoSize
+                  break
+              }
+
+              if ($i % 6 -eq 5) {
+                  Write-Host "Still waiting... $([int](($i + 1) * 5)) seconds elapsed."
+              }
+          }
+
+          Write-Host "`n=========================================="
+          Write-Host "LabVIEW Startup Diagnostics"
+          Write-Host "=========================================="
+
+          Write-Host "`nLabVIEW process details:"
+
+          Get-CimInstance Win32_Process |
+              Where-Object {
+                  $_.Name -eq "LabVIEW.exe"
+              } |
+              Select-Object ProcessId, ParentProcessId, ExecutablePath, CommandLine |
+              Format-List
+
+          Write-Host "`nLabVIEW window information:"
+
+          Get-Process LabVIEW -ErrorAction SilentlyContinue |
+              Select-Object Id, MainWindowHandle, MainWindowTitle,
+                  Responding, CPU, WorkingSet64, StartTime |
+              Format-List
+
+          Write-Host "`nLabVIEW.ini after startup:"
+          Get-Content $ini
+
+          Write-Host "`nLabVIEW-related processes:"
+
+          Get-Process |
+              Where-Object {
+                  $_.ProcessName -match "LabVIEW|NI|nipkg|NIPackage"
+              } |
+              Select-Object ProcessName, Id, CPU, StartTime |
+              Sort-Object ProcessName |
+              Format-Table -AutoSize
+
+          Write-Host "`nListening TCP ports:"
+          Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue |
+              Sort-Object LocalPort |
+              Format-Table LocalAddress, LocalPort, OwningProcess -AutoSize
+
+          Write-Host "`nRecent application errors and warnings:"
+
+          $events = Get-WinEvent -FilterHashtable @{
+              LogName = "Application"
+              StartTime = (Get-Date).AddMinutes(-15)
+          } -ErrorAction SilentlyContinue |
+              Where-Object {
+                  $_.LevelDisplayName -in @("Error", "Warning") -or
+                  $_.ProviderName -match "LabVIEW|National Instruments"
+              }
+
+          if ($events) {
+              $events |
+                  Select-Object TimeCreated, ProviderName, Id,
+                      LevelDisplayName, Message |
+                  Format-List
+          }
+          else {
+              Write-Host "No relevant application errors or warnings found."
+          }
+
+          if (!$listenerFound) {
+              Write-Host "`nVI Server did not open port $port."
+              Write-Host "LabVIEW remains running for diagnostic inspection."
+              throw "LabVIEW VI Server did not listen on TCP port $port within 180 seconds."
+          }
+
+          Write-Host "`nVI Server startup check completed successfully."
 
       # ------------------------------------------------------------
       # Install VIPM
