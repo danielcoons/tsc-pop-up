@@ -328,6 +328,11 @@ jobs:
 
               Write-Host "`nLicense Manager command-line help:"
               & $licenseCmd /help 2>&1
+              Write-Host "`n=========================================="
+              Write-Host "NI Computer ID"
+              Write-Host "=========================================="
+              
+              & $licenseCmd /exportcomputerid
           }
           else {
               Write-Host "NILicensingCmd.exe was not found."
