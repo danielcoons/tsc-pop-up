@@ -1,4 +1,5 @@
-name: Dispatch LabVIEW CI build
+
+name: Dispatch LabVIEW CI clone test
 
 on:
   push:
@@ -17,6 +18,7 @@ jobs:
     name: Notify private LabVIEW controller
     runs-on: windows-latest
     timeout-minutes: 5
+
     steps:
       - name: Create GitHub App installation token and dispatch event
         shell: pwsh
@@ -27,28 +29,38 @@ jobs:
           SOURCE_REPOSITORY: ${{ github.repository }}
           TARGET_OWNER: danielcoons
           TARGET_REPOSITORY: labview-ci-runner
+
         run: |
           $ErrorActionPreference = 'Stop'
 
           if ([string]::IsNullOrWhiteSpace($env:APP_ID)) {
             throw "Missing Actions secret CI_DISPATCH_APP_ID."
           }
+
           if ([string]::IsNullOrWhiteSpace($env:APP_PRIVATE_KEY)) {
             throw "Missing Actions secret CI_DISPATCH_APP_PRIVATE_KEY."
           }
+
           if ($env:SOURCE_REPOSITORY -ne 'danielcoons/tsc-pop-up') {
             throw "Unexpected source repository: $env:SOURCE_REPOSITORY"
           }
+
           if ($env:SOURCE_SHA -notmatch '^[0-9a-f]{40}$') {
             throw "SOURCE_SHA is not a full 40-character commit SHA."
           }
 
           function ConvertTo-Base64Url([byte[]] $Bytes) {
-            return [Convert]::ToBase64String($Bytes).TrimEnd('=').Replace('+','-').Replace('/','_')
+            return [Convert]::ToBase64String($Bytes).
+              TrimEnd('=').Replace('+','-').Replace('/','_')
           }
 
           $now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
-          $header = @{ alg = 'RS256'; typ = 'JWT' } | ConvertTo-Json -Compress
+
+          $header = @{
+            alg = 'RS256'
+            typ = 'JWT'
+          } | ConvertTo-Json -Compress
+
           $payload = @{
             iat = $now - 60
             exp = $now + 540
@@ -57,11 +69,14 @@ jobs:
 
           $headerPart = ConvertTo-Base64Url ([Text.Encoding]::UTF8.GetBytes($header))
           $payloadPart = ConvertTo-Base64Url ([Text.Encoding]::UTF8.GetBytes($payload))
+
           $unsignedJwt = "$headerPart.$payloadPart"
 
           $rsa = [System.Security.Cryptography.RSA]::Create()
+
           try {
             $rsa.ImportFromPem($env:APP_PRIVATE_KEY)
+
             $signature = $rsa.SignData(
               [Text.Encoding]::UTF8.GetBytes($unsignedJwt),
               [System.Security.Cryptography.HashAlgorithmName]::SHA256,
@@ -73,6 +88,7 @@ jobs:
           }
 
           $jwt = "$unsignedJwt.$(ConvertTo-Base64Url $signature)"
+
           $headers = @{
             Authorization = "Bearer $jwt"
             Accept = 'application/vnd.github+json'
@@ -80,12 +96,18 @@ jobs:
           }
 
           $installationUri = "https://api.github.com/repos/$($env:TARGET_OWNER)/$($env:TARGET_REPOSITORY)/installation"
-          $installation = Invoke-RestMethod -Method Get -Uri $installationUri -Headers $headers
+
+          $installation = Invoke-RestMethod `
+            -Method Get `
+            -Uri $installationUri `
+            -Headers $headers
+
           if (-not $installation.id) {
             throw "Could not find the App installation on the private controller repository."
           }
 
-          $tokenResponse = Invoke-RestMethod -Method Post `
+          $tokenResponse = Invoke-RestMethod `
+            -Method Post `
             -Uri "https://api.github.com/app/installations/$($installation.id)/access_tokens" `
             -Headers $headers `
             -ContentType 'application/json' `
@@ -98,7 +120,7 @@ jobs:
           }
 
           $body = @{
-            event_type = 'tsc-pop-up-main-updated'
+            event_type = 'tsc-pop-up-clone-test'
             client_payload = @{
               repository = $env:SOURCE_REPOSITORY
               sha = $env:SOURCE_SHA
@@ -107,7 +129,14 @@ jobs:
           } | ConvertTo-Json -Depth 5
 
           $dispatchUri = "https://api.github.com/repos/$($env:TARGET_OWNER)/$($env:TARGET_REPOSITORY)/dispatches"
-          Invoke-RestMethod -Method Post -Uri $dispatchUri -Headers $dispatchHeaders `
-            -ContentType 'application/json' -Body $body | Out-Null
 
-          Write-Host "Dispatched $($env:SOURCE_REPOSITORY)@$($env:SOURCE_SHA) to private controller."
+          Invoke-RestMethod `
+            -Method Post `
+            -Uri $dispatchUri `
+            -Headers $dispatchHeaders `
+            -ContentType 'application/json' `
+            -Body $body | Out-Null
+
+          Write-Host "Successfully dispatched clone test."
+          Write-Host "Repository: $($env:SOURCE_REPOSITORY)"
+          Write-Host "Commit: $($env:SOURCE_SHA)"
