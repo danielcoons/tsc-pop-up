@@ -4,7 +4,8 @@ name: Dispatch LabVIEW CI build
 on:
   push:
     branches:
-      - main
+      - develop
+      - 'feature/**'
     tags:
       - 'v*'
 
@@ -13,136 +14,95 @@ permissions:
 
 jobs:
   dispatch:
-    name: Notify private LabVIEW controller
-    runs-on: windows-latest
-    timeout-minutes: 5
+    name: Dispatch build to private CI repository
+    runs-on: ubuntu-latest
 
     steps:
-      - name: Create GitHub App installation token and dispatch the appropriate build
-        shell: pwsh
-        env:
-          APP_ID: ${{ secrets.CI_DISPATCH_APP_ID }}
-          APP_PRIVATE_KEY: ${{ secrets.CI_DISPATCH_APP_PRIVATE_KEY }}
-          SOURCE_SHA: ${{ github.sha }}
-          SOURCE_REPOSITORY: ${{ github.repository }}
-          SOURCE_REF: ${{ github.ref }}
-          REF_TYPE: ${{ github.ref_type }}
-          REF_NAME: ${{ github.ref_name }}
-          TARGET_OWNER: danielcoons
-          TARGET_REPOSITORY: labview-ci-runner
-        run: |
-          $ErrorActionPreference = 'Stop'
+      - name: Create GitHub App installation token
+        id: app-token
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ secrets.CI_DISPATCH_APP_ID }}
+          private-key: ${{ secrets.CI_DISPATCH_APP_PRIVATE_KEY }}
+          owner: danielcoons
+          repositories: labview-ci-runner
 
-          if ([string]::IsNullOrWhiteSpace($env:APP_ID)) {
-            throw "Missing Actions secret CI_DISPATCH_APP_ID."
-          }
-          if ([string]::IsNullOrWhiteSpace($env:APP_PRIVATE_KEY)) {
-            throw "Missing Actions secret CI_DISPATCH_APP_PRIVATE_KEY."
-          }
-          if ($env:SOURCE_REPOSITORY -ne 'danielcoons/tsc-pop-up') {
-            throw "Unexpected source repository: $env:SOURCE_REPOSITORY"
-          }
-          if ($env:SOURCE_SHA -notmatch '^[0-9a-f]{40}$') {
-            throw "SOURCE_SHA is not a full 40-character commit SHA."
-          }
+      - name: Dispatch LabVIEW CI event
+        uses: actions/github-script@v7
+        with:
+          github-token: ${{ steps.app-token.outputs.token }}
+          script: |
+            const owner = 'danielcoons';
+            const repo = 'labview-ci-runner';
 
-          $eventType = ''
-          $payload = @{}
+            const sourceRepository = `${context.repo.owner}/${context.repo.repo}`;
+            const sha = context.sha;
+            const ref = context.ref;
 
-          if ($env:REF_TYPE -eq 'branch' -and $env:REF_NAME -eq 'main') {
-            $eventType = 'tsc-pop-up-main-updated'
-            $payload = @{
-              repository = $env:SOURCE_REPOSITORY
-              sha = $env:SOURCE_SHA
-              ref = $env:SOURCE_REF
+            let eventType;
+            let tag = '';
+
+            if (context.ref_type === 'branch') {
+              const isDevelopmentBranch =
+                context.ref === 'refs/heads/develop';
+
+              const isFeatureBranch =
+                /^refs\/heads\/feature\/.+/.test(context.ref);
+
+              if (!isDevelopmentBranch && !isFeatureBranch) {
+                throw new Error(`Unexpected branch: ${context.ref}`);
+              }
+
+              eventType = 'tsc-pop-up-develop-updated';
+
+              core.info(`Dispatching development build for ${ref} at ${sha}`);
+            } else if (context.ref_type === 'tag') {
+              const match = context.ref.match(
+                /^refs\/tags\/(v\d+\.\d+\.\d+)$/
+              );
+
+              if (!match) {
+                throw new Error(
+                  `Invalid release tag: ${context.ref}. Expected vN.N.N.`
+                );
+              }
+
+              tag = match[1];
+
+              // Require the tagged commit to be part of main.
+              const comparison = await github.rest.repos.compareCommits({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                base: sha,
+                head: 'main'
+              });
+
+              if (
+                comparison.data.status !== 'ahead' &&
+                comparison.data.status !== 'identical'
+              ) {
+                throw new Error(
+                  `Release tag ${tag} does not point to a commit contained in main.`
+                );
+              }
+
+              eventType = 'tsc-pop-up-release-tag';
+
+              core.info(`Dispatching release build for ${tag} at ${sha}`);
+            } else {
+              throw new Error(`Unsupported ref type: ${context.ref_type}`);
             }
-          }
-          elseif ($env:REF_TYPE -eq 'tag') {
-            if ($env:REF_NAME -notmatch '^v\d+\.\d+\.\d+$') {
-              throw "Tag '$($env:REF_NAME)' must match vMAJOR.MINOR.PATCH."
-            }
 
-            $eventType = 'tsc-pop-up-release-tag'
-            $payload = @{
-              repository = $env:SOURCE_REPOSITORY
-              sha = $env:SOURCE_SHA
-              ref = $env:SOURCE_REF
-              tag = $env:REF_NAME
-            }
-          }
-          else {
-            Write-Host "Ignoring ref $($env:SOURCE_REF); only main pushes and vMAJOR.MINOR.PATCH tags are dispatched."
-            exit 0
-          }
+            await github.rest.repos.createDispatchEvent({
+              owner,
+              repo,
+              event_type: eventType,
+              client_payload: {
+                repository: sourceRepository,
+                sha,
+                ref,
+                tag
+              }
+            });
 
-          function ConvertTo-Base64Url([byte[]] $Bytes) {
-            return [Convert]::ToBase64String($Bytes).TrimEnd('=').Replace('+', '-').Replace('/', '_')
-          }
-
-          $now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
-          $header = @{ alg = 'RS256'; typ = 'JWT' } | ConvertTo-Json -Compress
-          $jwtPayload = @{
-            iat = $now - 60
-            exp = $now + 540
-            iss = $env:APP_ID
-          } | ConvertTo-Json -Compress
-
-          $headerPart = ConvertTo-Base64Url ([Text.Encoding]::UTF8.GetBytes($header))
-          $payloadPart = ConvertTo-Base64Url ([Text.Encoding]::UTF8.GetBytes($jwtPayload))
-          $unsignedJwt = "$headerPart.$payloadPart"
-
-          $rsa = [System.Security.Cryptography.RSA]::Create()
-          try {
-            $rsa.ImportFromPem($env:APP_PRIVATE_KEY)
-            $signature = $rsa.SignData(
-              [Text.Encoding]::UTF8.GetBytes($unsignedJwt),
-              [System.Security.Cryptography.HashAlgorithmName]::SHA256,
-              [System.Security.Cryptography.RSASignaturePadding]::Pkcs1
-            )
-          }
-          finally {
-            $rsa.Dispose()
-          }
-
-          $jwt = "$unsignedJwt.$(ConvertTo-Base64Url $signature)"
-          $headers = @{
-            Authorization = "Bearer $jwt"
-            Accept = 'application/vnd.github+json'
-            'X-GitHub-Api-Version' = '2022-11-28'
-          }
-
-          $installation = Invoke-RestMethod `
-            -Method Get `
-            -Uri "https://api.github.com/repos/$($env:TARGET_OWNER)/$($env:TARGET_REPOSITORY)/installation" `
-            -Headers $headers
-
-          if (-not $installation.id) {
-            throw "Could not find the App installation on the private controller repository."
-          }
-
-          $tokenResponse = Invoke-RestMethod `
-            -Method Post `
-            -Uri "https://api.github.com/app/installations/$($installation.id)/access_tokens" `
-            -Headers $headers `
-            -ContentType 'application/json' `
-            -Body '{}'
-
-          $dispatchHeaders = @{
-            Authorization = "Bearer $($tokenResponse.token)"
-            Accept = 'application/vnd.github+json'
-            'X-GitHub-Api-Version' = '2022-11-28'
-          }
-
-          $body = @{
-            event_type = $eventType
-            client_payload = $payload
-          } | ConvertTo-Json -Depth 5
-
-          Invoke-RestMethod `
-            -Method Post `
-            -Uri "https://api.github.com/repos/$($env:TARGET_OWNER)/$($env:TARGET_REPOSITORY)/dispatches" `
-            -Headers $dispatchHeaders `
-            -ContentType 'application/json' `
-            -Body $body | Out-Null
-
-          Write-Host "Dispatched $eventType for $($env:SOURCE_REF) at $($env:SOURCE_SHA)."
+            core.info(`Successfully dispatched ${eventType}`);
