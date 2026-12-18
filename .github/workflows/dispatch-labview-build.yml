@@ -1,5 +1,5 @@
 
-name: Dispatch LabVIEW CI clone test
+name: Dispatch LabVIEW CI build
 
 on:
   push:
@@ -20,7 +20,7 @@ jobs:
     timeout-minutes: 5
 
     steps:
-      - name: Create GitHub App installation token and dispatch event
+      - name: Create GitHub App installation token and dispatch build
         shell: pwsh
         env:
           APP_ID: ${{ secrets.CI_DISPATCH_APP_ID }}
@@ -29,7 +29,6 @@ jobs:
           SOURCE_REPOSITORY: ${{ github.repository }}
           TARGET_OWNER: danielcoons
           TARGET_REPOSITORY: labview-ci-runner
-
         run: |
           $ErrorActionPreference = 'Stop'
 
@@ -51,7 +50,9 @@ jobs:
 
           function ConvertTo-Base64Url([byte[]] $Bytes) {
             return [Convert]::ToBase64String($Bytes).
-              TrimEnd('=').Replace('+','-').Replace('/','_')
+              TrimEnd('=').
+              Replace('+', '-').
+              Replace('/', '_')
           }
 
           $now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
@@ -120,7 +121,7 @@ jobs:
           }
 
           $body = @{
-            event_type = 'tsc-pop-up-clone-test'
+            event_type = 'tsc-pop-up-main-updated'
             client_payload = @{
               repository = $env:SOURCE_REPOSITORY
               sha = $env:SOURCE_SHA
@@ -137,6 +138,7 @@ jobs:
             -ContentType 'application/json' `
             -Body $body | Out-Null
 
-          Write-Host "Successfully dispatched clone test."
+          Write-Host "Successfully dispatched LabVIEW build."
           Write-Host "Repository: $($env:SOURCE_REPOSITORY)"
           Write-Host "Commit: $($env:SOURCE_SHA)"
+          Write-Host "Target: $($env:TARGET_OWNER)/$($env:TARGET_REPOSITORY)"
