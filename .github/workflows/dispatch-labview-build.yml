@@ -42,34 +42,36 @@ jobs:
             let eventType;
             let tag = '';
 
-            if (context.ref_type === 'branch') {
+            // Determine reference type directly from the Git reference.
+            if (ref.startsWith('refs/heads/')) {
               const isDevelopmentBranch =
-                context.ref === 'refs/heads/develop';
+                ref === 'refs/heads/develop';
 
               const isFeatureBranch =
-                /^refs\/heads\/feature\/.+/.test(context.ref);
+                /^refs\/heads\/feature\/.+/.test(ref);
 
               if (!isDevelopmentBranch && !isFeatureBranch) {
-                throw new Error(`Unexpected branch: ${context.ref}`);
+                throw new Error(`Unexpected branch: ${ref}`);
               }
 
               eventType = 'tsc-pop-up-develop-updated';
 
               core.info(`Dispatching development build for ${ref} at ${sha}`);
-            } else if (context.ref_type === 'tag') {
-              const match = context.ref.match(
+
+            } else if (ref.startsWith('refs/tags/')) {
+              const match = ref.match(
                 /^refs\/tags\/(v\d+\.\d+\.\d+)$/
               );
 
               if (!match) {
                 throw new Error(
-                  `Invalid release tag: ${context.ref}. Expected vN.N.N.`
+                  `Invalid release tag: ${ref}. Expected vN.N.N.`
                 );
               }
 
               tag = match[1];
 
-              // Require the tagged commit to be part of main.
+              // Require the tagged commit to be contained in main.
               const comparison = await github.rest.repos.compareCommits({
                 owner: context.repo.owner,
                 repo: context.repo.repo,
@@ -89,8 +91,9 @@ jobs:
               eventType = 'tsc-pop-up-release-tag';
 
               core.info(`Dispatching release build for ${tag} at ${sha}`);
+
             } else {
-              throw new Error(`Unsupported ref type: ${context.ref_type}`);
+              throw new Error(`Unsupported Git reference: ${ref}`);
             }
 
             await github.rest.repos.createDispatchEvent({
