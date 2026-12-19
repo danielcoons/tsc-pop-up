@@ -1,3 +1,4 @@
+
 name: Public project validation
 
 on:
@@ -11,20 +12,70 @@ permissions:
 
 jobs:
   validate-project-files:
+    name: Validate LabVIEW project files
     runs-on: windows-latest
     timeout-minutes: 5
+
     steps:
       - name: Checkout source
         uses: actions/checkout@v4
 
       - name: Validate expected LabVIEW project files
         shell: pwsh
-        env:
-          VIPB_PATH: 'build/TSC Pop-Up.vipb'
         run: |
           $ErrorActionPreference = 'Stop'
-          $vipb = Join-Path $env:GITHUB_WORKSPACE $env:VIPB_PATH
+
+          $vipb = Join-Path $env:GITHUB_WORKSPACE 'build/TSC Pop-Up (SVG).vipb'
+          $vipc = Join-Path $env:GITHUB_WORKSPACE 'build/TSC Pop-Up (SVG).vipc'
+
+          # Validate VIPB
           if (-not (Test-Path -LiteralPath $vipb -PathType Leaf)) {
             throw "Required VIPB is missing: $vipb"
           }
+
           Write-Host "Found VIPB: $vipb"
+
+          # Validate VIPC archive
+          if (-not (Test-Path -LiteralPath $vipc -PathType Leaf)) {
+            throw "Required VIPC is missing: $vipc"
+          }
+
+          Write-Host "Found VIPC: $vipc"
+
+          # A VIPC is a ZIP archive, not a plain XML file.
+          Add-Type -AssemblyName System.IO.Compression
+
+          $archive = [System.IO.Compression.ZipFile]::OpenRead($vipc)
+
+          try {
+            $configEntry = $archive.GetEntry('config.xml')
+
+            if ($null -eq $configEntry) {
+              throw "VIPC archive does not contain config.xml."
+            }
+
+            $stream = $configEntry.Open()
+
+            try {
+              $reader = [System.IO.StreamReader]::new($stream)
+
+              try {
+                $configXml = [xml]$reader.ReadToEnd()
+              }
+              finally {
+                $reader.Dispose()
+              }
+            }
+            finally {
+              $stream.Dispose()
+            }
+
+            if (-not $configXml.DocumentElement) {
+              throw "VIPC config.xml is not valid XML."
+            }
+
+            Write-Host "VIPC archive and config.xml validated successfully."
+          }
+          finally {
+            $archive.Dispose()
+          }
