@@ -1,4 +1,3 @@
-
 name: Dispatch LabVIEW CI build
 
 on:
@@ -6,19 +5,16 @@ on:
     branches:
       - develop
       - 'feature/**'
-    tags:
-      - 'v*'
 
 permissions:
   contents: read
 
 jobs:
   dispatch:
-    name: Dispatch build to private CI repository
+    name: Request shared LabVIEW build
     runs-on: ubuntu-latest
-
     steps:
-      - name: Create GitHub App installation token
+      - name: Create private controller token
         id: app-token
         uses: actions/create-github-app-token@v2
         with:
@@ -27,82 +23,18 @@ jobs:
           owner: danielcoons
           repositories: labview-ci-runner
 
-      - name: Dispatch LabVIEW CI event
+      - name: Dispatch generic build request
         uses: actions/github-script@v7
         with:
           github-token: ${{ steps.app-token.outputs.token }}
           script: |
-            const owner = 'danielcoons';
-            const repo = 'labview-ci-runner';
-
-            const sourceRepository = `${context.repo.owner}/${context.repo.repo}`;
-            const sha = context.sha;
-            const ref = context.ref;
-
-            let eventType;
-            let tag = '';
-
-            if (context.ref_type === 'branch') {
-              const isDevelopmentBranch =
-                context.ref === 'refs/heads/develop';
-
-              const isFeatureBranch =
-                /^refs\/heads\/feature\/.+/.test(context.ref);
-
-              if (!isDevelopmentBranch && !isFeatureBranch) {
-                throw new Error(`Unexpected branch: ${context.ref}`);
-              }
-
-              eventType = 'tsc-pop-up-develop-updated';
-
-              core.info(`Dispatching development build for ${ref} at ${sha}`);
-            } else if (context.ref_type === 'tag') {
-              const match = context.ref.match(
-                /^refs\/tags\/(v\d+\.\d+\.\d+)$/
-              );
-
-              if (!match) {
-                throw new Error(
-                  `Invalid release tag: ${context.ref}. Expected vN.N.N.`
-                );
-              }
-
-              tag = match[1];
-
-              // Require the tagged commit to be part of main.
-              const comparison = await github.rest.repos.compareCommits({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                base: sha,
-                head: 'main'
-              });
-
-              if (
-                comparison.data.status !== 'ahead' &&
-                comparison.data.status !== 'identical'
-              ) {
-                throw new Error(
-                  `Release tag ${tag} does not point to a commit contained in main.`
-                );
-              }
-
-              eventType = 'tsc-pop-up-release-tag';
-
-              core.info(`Dispatching release build for ${tag} at ${sha}`);
-            } else {
-              throw new Error(`Unsupported ref type: ${context.ref_type}`);
-            }
-
             await github.rest.repos.createDispatchEvent({
-              owner,
-              repo,
-              event_type: eventType,
+              owner: 'danielcoons',
+              repo: 'labview-ci-runner',
+              event_type: 'labview-build-request',
               client_payload: {
-                repository: sourceRepository,
-                sha,
-                ref,
-                tag
+                repository: `${context.repo.owner}/${context.repo.repo}`,
+                sha: context.sha,
+                ref: context.ref
               }
             });
-
-            core.info(`Successfully dispatched ${eventType}`);
