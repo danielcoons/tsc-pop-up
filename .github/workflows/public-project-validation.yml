@@ -17,7 +17,7 @@ jobs:
     timeout-minutes: 5
 
     env:
-      VIPB_PATH: 'build/TSC Pop Up.vipb'
+      VIPB_PATH: 'build/TSC Pop-Up.vipb'
       VIPC_PATH: ''
 
     steps:
