@@ -19,6 +19,8 @@ jobs:
     env:
       VIPB_PATH: 'build/TSC Pop-Up.vipb'
       VIPC_PATH: ''
+      SBOM_INPUT_PATH: 'vipm.toml'
+      SBOM_INPUT_TYPE: 'toml'
 
     steps:
       - name: Checkout source
