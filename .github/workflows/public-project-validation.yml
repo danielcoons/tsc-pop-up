@@ -27,4 +27,29 @@ jobs:
       - name: Validate LabVIEW project files
         shell: pwsh
         run: |
+<<<<<<< Updated upstream
           & "$env:GITHUB_WORKSPACE/.github/scripts/Validate-LabVIEWProject.ps1"
+=======
+          & "$env:GITHUB_WORKSPACE/.github/scripts/Validate-LabVIEWProject.ps1"
+
+      - name: Validate SBOM input
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+
+          if ($env:SBOM_INPUT_TYPE -notin @('vipc', 'toml', 'dragon')) {
+            throw "Unsupported SBOM input type: $env:SBOM_INPUT_TYPE"
+          }
+
+          if ([string]::IsNullOrWhiteSpace($env:SBOM_INPUT_PATH)) {
+            throw 'SBOM_INPUT_PATH is not configured.'
+          }
+
+          $sbomInput = Join-Path $env:GITHUB_WORKSPACE $env:SBOM_INPUT_PATH
+          if (-not (Test-Path -LiteralPath $sbomInput -PathType Leaf)) {
+            throw "Configured SBOM input was not found: $sbomInput"
+          }
+
+          Write-Host "SBOM input validated: $sbomInput ($env:SBOM_INPUT_TYPE)"
+
+>>>>>>> Stashed changes
