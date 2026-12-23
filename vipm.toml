@@ -1,0 +1,6 @@
+[project]
+name = 'src\tsc-pop-up'
+version = "0.1.0"
+labview-version = "2026"
+
+[dependencies]
